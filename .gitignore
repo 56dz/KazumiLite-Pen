@@ -1,0 +1,11 @@
+.falcon_/
+.falcon_tmp/
+.deploy/
+profiles/
+node_modules/
+*.amr
+!libs/*.so
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

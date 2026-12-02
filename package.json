@@ -1,0 +1,36 @@
+{
+  "name": "kazumilite-pen",
+  "appName": "KazumiLite",
+  "appid": "8002026120200001",
+  "version": "1.0.0",
+  "icon": "app_icon.png",
+  "description": "KazumiLite-Pen：有道词典笔 X6 Pro 移植版 Kazumi 番剧播放器（放送时间表 / 番剧推荐 / 自定义规则源聚合搜索 / 详情选集换源 / MPP 硬解 + KMS overlay / 弹幕烧帧 / 追番与历史 / Material 3 多主题）",
+  "quickjs": {
+    "version": "20200705",
+    "bigNum": false
+  },
+  "simulator": {
+    "path": "",
+    "page": ""
+  },
+  "single-js-bundle": false,
+  "scripts": {
+    "build": "..\\env\\node18\\node-v18.20.8-win-x64\\node.exe ..\\env\\node_modules\\aiot-vue-cli\\src\\cli.js -q -p",
+    "build:dev": "..\\env\\node18\\node-v18.20.8-win-x64\\node.exe ..\\env\\node_modules\\aiot-vue-cli\\src\\cli.js",
+    "build:js": "..\\env\\node18\\node-v18.20.8-win-x64\\node.exe ..\\env\\node_modules\\aiot-vue-cli\\src\\cli.js -c -p",
+    "native": "powershell -NoProfile -ExecutionPolicy Bypass -File native/build.ps1",
+    "test": "..\\env\\node18\\node-v18.20.8-win-x64\\node.exe --no-warnings --loader ./test/esm-loader.mjs test/run.mjs",
+    "deploy": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/deploy.ps1"
+  },
+  "keywords": [
+    "youdao",
+    "dictionary-pen",
+    "falcon",
+    "miniapp",
+    "kazumi",
+    "anime"
+  ],
+  "dependencies": {
+    "falcon-ui": "1.0.3"
+  }
+}

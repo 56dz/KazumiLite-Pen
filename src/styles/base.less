@@ -1,0 +1,1051 @@
+// KazumiLite-Pen 主样式表（960x266 逻辑画布 · Material 3 主题色由 theme.js 动态注入）
+// 铁律：
+//   1) 全部使用单类名选择器（Weex 不支持 .a .b / .a.b / .a > .b）
+//   2) 不使用 flex: 1 简写，统一 flex-grow/flex-shrink/flex-basis 三连
+//   3) 字号与行高全量 vw 化（1vw = 9.6px）；近正方形元素宽高同用 vw
+//   4) 保留的 px 仅限 hairline 边框、0px、与 KMS 平面重合的矩形
+
+/* ---------- 根容器 ---------- */
+.kz-page {
+  width: 100vw;
+  height: 100vh;
+  flex-direction: row;
+}
+
+.kz-page-live {
+  background-color: rgba(0, 0, 0, 0);
+}
+
+.kz-body {
+  width: 100vw;
+  height: 100vh;
+  flex-direction: row;
+}
+
+/* ---------- 浏览态左栏（M3 Navigation Rail, 76px） ---------- */
+.kz-nav {
+  width: 7.9167vw;
+  height: 100vh;
+  flex-direction: column;
+  padding-left: 0.625vw;
+  padding-right: 0.625vw;
+  padding-top: 2.2556vh;
+  padding-bottom: 2.2556vh;
+  border-right-width: 1px; /* px-keep: hairline */
+  border-right-style: solid;
+}
+
+.kz-logo {
+  width: 3.125vw;
+  height: 3.125vw;
+  margin-left: 1.7708vw;
+  margin-bottom: 1.1278vh;
+  border-radius: 0.8333vw;
+}
+
+.kz-tab {
+  width: 6.6667vw;
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  margin-top: 1.5038vh;
+  border-radius: 1.25vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-tab:active {
+  opacity: 0.72;
+}
+
+.kz-tab-t {
+  font-size: 1.3542vw;
+  line-height: 1.875vw;
+  text-align: center;
+}
+
+.kz-tab-t-on {
+  font-weight: 600;
+}
+
+/* ---------- 浏览内容区 ---------- */
+.kz-content {
+  height: 100vh;
+  flex-direction: column;
+}
+
+.kz-topbar {
+  flex-direction: row;
+  align-items: center;
+  padding-left: 1.0417vw;
+  padding-right: 1.0417vw;
+}
+
+.kz-chip-scroll {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  height: 100%;
+  flex-direction: row;
+  align-items: center;
+}
+
+.kz-chip-row {
+  flex-direction: row;
+  align-items: center;
+}
+
+.kz-chip {
+  height: 9.0226vh;
+  padding-left: 1.1458vw;
+  padding-right: 1.1458vw;
+  margin-right: 0.625vw;
+  border-radius: 1.4583vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-chip:active {
+  opacity: 0.72;
+}
+
+.kz-chip-t {
+  font-size: 1.25vw;
+  line-height: 1.6667vw;
+}
+
+.kz-chip-t-on {
+  font-weight: 600;
+}
+
+.kz-top-act {
+  height: 9.0226vh;
+  padding-left: 1.0417vw;
+  padding-right: 1.0417vw;
+  margin-left: 0.625vw;
+  border-radius: 1.0417vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-top-act:active {
+  opacity: 0.72;
+}
+
+.kz-top-act-t {
+  font-size: 1.1458vw;
+  line-height: 1.5625vw;
+  font-weight: 600;
+}
+
+/* ---------- 网格与卡片（M3 卡片） ---------- */
+.kz-scroll {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+}
+
+.kz-grid {
+  flex-direction: row;
+  flex-wrap: wrap;
+  padding-left: 0.8333vw;
+  padding-top: 0.7519vh;
+  padding-bottom: 3.0075vh;
+}
+
+.kz-card {
+  margin-right: 0.8333vw;
+  margin-bottom: 3.0075vh;
+  border-radius: 1.0417vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  overflow: hidden;
+  flex-direction: column;
+}
+
+.kz-card:active {
+  opacity: 0.76;
+}
+
+.kz-thumb-wrap {
+  overflow: hidden;
+}
+
+.kz-thumb {
+  border-top-left-radius: 0.9375vw;
+  border-top-right-radius: 0.9375vw;
+}
+
+.kz-card-info {
+  padding-left: 0.625vw;
+  padding-right: 0.625vw;
+  padding-top: 1.1278vh;
+  padding-bottom: 1.5038vh;
+  flex-direction: column;
+}
+
+.kz-card-title-box {
+  height: 1.7708vw;
+  overflow: hidden;
+}
+
+.kz-card-title {
+  font-size: 1.25vw;
+  line-height: 1.7708vw;
+  font-weight: 600;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.kz-card-meta-row {
+  margin-top: 0.7519vh;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  height: 1.6667vw;
+  overflow: hidden;
+}
+
+.kz-card-meta {
+  font-size: 1.0417vw;
+  line-height: 1.4583vw;
+}
+
+.kz-card-score {
+  font-size: 1.0417vw;
+  line-height: 1.4583vw;
+  font-weight: 600;
+}
+
+.kz-state-row {
+  padding-left: 1.25vw;
+  padding-right: 1.25vw;
+  padding-top: 3.0075vh;
+  padding-bottom: 3.0075vh;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+}
+
+.kz-state-t {
+  font-size: 1.3542vw;
+  line-height: 1.875vw;
+  text-align: center;
+}
+
+.kz-more-btn {
+  margin-left: 1.0417vw;
+  margin-right: 1.0417vw;
+  margin-bottom: 3.7594vh;
+  height: 12.0301vh;
+  border-radius: 1.0417vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-more-btn:active {
+  opacity: 0.72;
+}
+
+.kz-more-t {
+  font-size: 1.3542vw;
+  line-height: 1.875vw;
+  font-weight: 600;
+}
+
+/* ---------- 搜索页 ---------- */
+.kz-search-head {
+  flex-direction: row;
+  align-items: center;
+  padding-left: 1.0417vw;
+  padding-right: 1.0417vw;
+  padding-top: 1.5038vh;
+  padding-bottom: 1.5038vh;
+}
+
+.kz-searchbar {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  height: 12.782vh;
+  border-radius: 2.0833vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  padding-left: 1.6667vw;
+  padding-right: 1.6667vw;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.kz-searchbar:active {
+  opacity: 0.75;
+}
+
+.kz-search-ph {
+  font-size: 1.3542vw;
+  line-height: 1.875vw;
+}
+
+.kz-search-mode-btn {
+  height: 12.782vh;
+  margin-left: 0.8333vw;
+  padding-left: 1.25vw;
+  padding-right: 1.25vw;
+  border-radius: 1.4583vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-search-mode-t {
+  font-size: 1.25vw;
+  line-height: 1.6667vw;
+  font-weight: 600;
+}
+
+.kz-hist-wrap {
+  padding-left: 1.0417vw;
+  padding-right: 1.0417vw;
+  padding-top: 1.5038vh;
+  flex-direction: column;
+}
+
+.kz-hist-head {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 2.2556vh;
+}
+
+.kz-hist-lbl {
+  font-size: 1.25vw;
+  line-height: 1.6667vw;
+  font-weight: 600;
+}
+
+.kz-hist-chips {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.kz-hchip {
+  height: 9.7744vh;
+  padding-left: 1.25vw;
+  padding-right: 1.25vw;
+  margin-right: 0.8333vw;
+  margin-bottom: 2.2556vh;
+  border-radius: 1.25vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-rule-hit-list {
+  padding-left: 1.0417vw;
+  padding-right: 1.0417vw;
+  padding-bottom: 3.0075vh;
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.kz-hit-card {
+  width: 28.5vw;
+  margin-right: 1.0417vw;
+  margin-bottom: 2.2556vh;
+  padding-left: 1.25vw;
+  padding-right: 1.25vw;
+  padding-top: 2.2556vh;
+  padding-bottom: 2.2556vh;
+  border-radius: 1.0417vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  flex-direction: column;
+}
+
+.kz-hit-card:active {
+  opacity: 0.72;
+}
+
+.kz-hit-name {
+  font-size: 1.3542vw;
+  line-height: 1.875vw;
+  font-weight: 600;
+}
+
+.kz-hit-rule {
+  margin-top: 1.1278vh;
+  font-size: 1.1458vw;
+  line-height: 1.5625vw;
+}
+
+/* ---------- 追番 / 历史 / 我的 设置行 ---------- */
+.kz-list-wrap {
+  padding-left: 1.25vw;
+  padding-right: 1.25vw;
+  padding-top: 1.5038vh;
+  padding-bottom: 3.7594vh;
+  flex-direction: column;
+}
+
+.kz-row-card {
+  margin-bottom: 2.2556vh;
+  padding-left: 1.4583vw;
+  padding-right: 1.4583vw;
+  padding-top: 2.6316vh;
+  padding-bottom: 2.6316vh;
+  border-radius: 1.0417vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.kz-row-card:active {
+  opacity: 0.75;
+}
+
+.kz-row-main {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  flex-direction: column;
+  margin-right: 1.25vw;
+}
+
+.kz-row-title {
+  font-size: 1.4583vw;
+  line-height: 1.9792vw;
+  font-weight: 600;
+}
+
+.kz-row-sub {
+  margin-top: 0.7519vh;
+  font-size: 1.1458vw;
+  line-height: 1.5625vw;
+}
+
+.kz-row-val {
+  padding-left: 1.0417vw;
+  padding-right: 1.0417vw;
+  height: 9.7744vh;
+  border-radius: 0.8333vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-row-val-t {
+  font-size: 1.25vw;
+  line-height: 1.6667vw;
+  font-weight: 600;
+}
+
+.kz-about-wrap {
+  padding-left: 1.4583vw;
+  padding-right: 1.4583vw;
+  padding-top: 2.2556vh;
+  flex-direction: row;
+  align-items: flex-start;
+}
+
+.kz-about-left {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  flex-direction: column;
+  margin-right: 2.0833vw;
+}
+
+.kz-about-qr {
+  padding: 0.8333vw;
+  background-color: #ffffff;
+  border-radius: 0.8333vw;
+  flex-direction: column;
+}
+
+.kz-aq-row {
+  flex-direction: row;
+}
+
+.kz-aq-seg {
+  height: 0.3125vw;
+}
+
+/* ---------- 详情页（左右分栏，适配 266px 高度） ---------- */
+.kz-det-page {
+  width: 100vw;
+  height: 100vh;
+  flex-direction: row;
+}
+
+.kz-det-left {
+  height: 100vh;
+  flex-shrink: 0;
+  overflow: hidden;
+  padding-left: 1.25vw;
+  padding-right: 1.25vw;
+  padding-top: 2.2556vh;
+  padding-bottom: 2.2556vh;
+  border-right-width: 1px; /* px-keep: hairline */
+  border-right-style: solid;
+  flex-direction: column;
+}
+
+.kz-det-top {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2.2556vh;
+}
+
+.kz-back-pill {
+  height: 10.5263vh;
+  padding-left: 1.0417vw;
+  padding-right: 1.25vw;
+  border-radius: 1.0417vw;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+}
+
+.kz-back-pill:active {
+  opacity: 0.72;
+}
+
+.kz-back-ic {
+  width: 1.875vw;
+  height: 1.875vw;
+  margin-right: 0.4167vw;
+}
+
+.kz-back-t {
+  font-size: 1.25vw;
+  line-height: 1.6667vw;
+  font-weight: 600;
+}
+
+.kz-collect-pill {
+  height: 10.5263vh;
+  padding-left: 1.25vw;
+  padding-right: 1.25vw;
+  border-radius: 1.0417vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-collect-t {
+  font-size: 1.25vw;
+  line-height: 1.6667vw;
+  font-weight: 600;
+}
+
+.kz-det-meta {
+  flex-direction: row;
+  margin-bottom: 2.2556vh;
+}
+
+.kz-det-cover {
+  width: 8.3333vw;
+  height: 11.4583vw;
+  border-radius: 0.8333vw;
+  margin-right: 1.0417vw;
+}
+
+.kz-det-info {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  flex-direction: column;
+}
+
+.kz-det-title {
+  font-size: 1.4583vw;
+  line-height: 1.9792vw;
+  font-weight: 600;
+}
+
+.kz-det-sub {
+  margin-top: 1.1278vh;
+  font-size: 1.1458vw;
+  line-height: 1.5625vw;
+}
+
+.kz-det-tags {
+  margin-top: 1.1278vh;
+  font-size: 1.0417vw;
+  line-height: 1.4583vw;
+}
+
+.kz-det-desc-scroll {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+}
+
+.kz-det-desc {
+  width: 26.4583vw;
+  font-size: 1.1458vw;
+  line-height: 1.6667vw;
+}
+
+.kz-det-right {
+  height: 100vh;
+  flex-shrink: 0;
+  overflow: hidden;
+  flex-direction: column;
+}
+
+.kz-det-sources {
+  height: 15.0376vh;
+  padding-left: 1.25vw;
+  padding-right: 1.25vw;
+  flex-direction: row;
+  align-items: center;
+  border-bottom-width: 1px; /* px-keep: hairline */
+  border-bottom-style: solid;
+}
+
+.kz-ep-grid {
+  padding-left: 1.25vw;
+  padding-right: 1.25vw;
+  padding-top: 2.2556vh;
+  padding-bottom: 3.7594vh;
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.kz-ep-btn {
+  height: 12.782vh;
+  margin-right: 0.625vw;
+  margin-bottom: 2.2556vh;
+  padding-left: 0.625vw;
+  padding-right: 0.625vw;
+  border-radius: 0.8333vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  justify-content: center;
+  align-items: center;
+  overflow: hidden;
+}
+
+.kz-ep-btn:active {
+  opacity: 0.72;
+}
+
+.kz-ep-btn-t {
+  font-size: 1.1458vw;
+  line-height: 1.5625vw;
+  text-align: center;
+}
+
+/* ---------- 播放态三列（完全遵循 PenBili KMS Overlay 铁律） ---------- */
+.kz-pleft {
+  height: 100vh;
+  flex-direction: column;
+}
+
+.kz-pside-fill {
+  background-color: #000000;
+}
+
+.kz-pleft-info {
+  padding-left: 1.0417vw;
+  padding-right: 1.0417vw;
+  padding-top: 2.2556vh;
+  flex-direction: column;
+}
+
+.kz-pinfo-top {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1.5038vh;
+}
+
+.kz-pback {
+  border-radius: 0.8333vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-pback:active {
+  opacity: 0.65;
+}
+
+.kz-pback-ic {
+  width: 2.0833vw;
+  height: 2.0833vw;
+}
+
+.kz-pbadge {
+  padding-left: 0.8333vw;
+  padding-right: 0.8333vw;
+  height: 7.5188vh;
+  border-radius: 0.7292vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-pbadge-t {
+  font-size: 1.0417vw;
+  line-height: 1.4583vw;
+  font-weight: 600;
+}
+
+.kz-ptitle-box {
+  height: 3.9583vw;
+  overflow: hidden;
+}
+
+.kz-ptitle {
+  font-size: 1.3542vw;
+  line-height: 1.875vw;
+  font-weight: 600;
+}
+
+.kz-pnote {
+  margin-top: 0.7519vh;
+  font-size: 1.0417vw;
+  line-height: 1.4583vw;
+}
+
+.kz-pbar {
+  padding-left: 0.8333vw;
+  padding-right: 0.8333vw;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.kz-ptime {
+  width: 4.375vw;
+  font-size: 1.0417vw;
+  line-height: 1.4583vw;
+  text-align: center;
+}
+
+.kz-seekbar {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  height: 100%;
+  margin-left: 0.4167vw;
+  margin-right: 0.4167vw;
+}
+
+.kz-pctrl {
+  padding-left: 0.8333vw;
+  padding-right: 0.8333vw;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.kz-pctrl-btn {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  height: 10.5263vh;
+  margin-right: 0.4167vw;
+  border-radius: 0.7292vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-pctrl-btn-last {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  height: 10.5263vh;
+  border-radius: 0.7292vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-pctrl-btn:active {
+  opacity: 0.65;
+}
+
+.kz-pctrl-ic {
+  width: 1.875vw;
+  height: 1.875vw;
+}
+
+.kz-pctrl-t {
+  font-size: 1.0417vw;
+  line-height: 1.4583vw;
+  font-weight: 600;
+}
+
+.kz-pbtns {
+  padding-left: 0.8333vw;
+  padding-right: 0.8333vw;
+  padding-bottom: 2.2556vh;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.kz-pact-btn {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  height: 13.5338vh;
+  margin-right: 0.5208vw;
+  border-radius: 0.8333vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-pact-btn-last {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  height: 13.5338vh;
+  border-radius: 0.8333vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-pact-t {
+  font-size: 1.1458vw;
+  line-height: 1.5625vw;
+  font-weight: 600;
+  text-align: center;
+}
+
+/* ---------- 中列视频洞 ---------- */
+.kz-pmid {
+  height: 100vh;
+  flex-direction: column;
+  background-color: rgba(0, 0, 0, 0);
+}
+
+.kz-pvideo {
+  background-color: rgba(0, 0, 0, 0);
+  flex-direction: column;
+}
+
+.kz-pvideo-pad {
+  background-color: #000000;
+}
+
+.kz-pvideo-mid {
+  flex-direction: row;
+}
+
+.kz-hole {
+  background-color: rgba(0, 0, 0, 0);
+}
+
+.kz-play-idle {
+  background-color: #0a0c0a;
+  justify-content: center;
+  align-items: center;
+  padding-left: 2.0833vw;
+  padding-right: 2.0833vw;
+}
+
+.kz-pl-load {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.kz-pl-bar-bg {
+  width: 14.5833vw;
+  height: 0.625vw;
+  border-radius: 0.3125vw;
+  background-color: #252c25;
+  overflow: hidden;
+  flex-direction: row;
+  align-items: center;
+}
+
+.kz-pl-bar-fg {
+  width: 5.2083vw;
+  height: 0.625vw;
+  border-radius: 0.3125vw;
+}
+
+.kz-pl-dots {
+  margin-top: 3.0075vh;
+  flex-direction: row;
+  align-items: center;
+}
+
+.kz-pl-dot {
+  width: 0.7292vw;
+  height: 0.7292vw;
+  border-radius: 0.3646vw;
+  margin-left: 0.4167vw;
+  margin-right: 0.4167vw;
+  background-color: #3a443a;
+}
+
+.kz-pl-txt {
+  margin-top: 2.6316vh;
+  font-size: 1.25vw;
+  line-height: 1.7708vw;
+  text-align: center;
+}
+
+/* ---------- 播放态右栏（选集 / 换源 / 信息） ---------- */
+.kz-pright {
+  height: 100vh;
+  flex-direction: column;
+}
+
+.kz-rtabs {
+  flex-direction: row;
+  align-items: center;
+  padding-left: 0.625vw;
+  padding-right: 0.625vw;
+  border-bottom-width: 1px; /* px-keep: hairline */
+  border-bottom-style: solid;
+}
+
+.kz-rtab {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  height: 8.2707vh;
+  margin-right: 0.4167vw;
+  border-radius: 0.7292vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-rtab-t {
+  font-size: 1.1458vw;
+  line-height: 1.5625vw;
+  font-weight: 600;
+}
+
+.kz-rbody {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+}
+
+.kz-rscroll {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+}
+
+.kz-rpad {
+  padding-left: 0.8333vw;
+  padding-right: 0.8333vw;
+  padding-top: 1.8797vh;
+  padding-bottom: 3.0075vh;
+  flex-direction: column;
+}
+
+.kz-r-ep-grid {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.kz-r-ep {
+  width: 7.9167vw;
+  height: 11.2782vh;
+  margin-right: 0.625vw;
+  margin-bottom: 1.8797vh;
+  padding-left: 0.4167vw;
+  padding-right: 0.4167vw;
+  border-radius: 0.7292vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  justify-content: center;
+  align-items: center;
+  overflow: hidden;
+}
+
+.kz-r-ep-t {
+  font-size: 1.0417vw;
+  line-height: 1.4583vw;
+  text-align: center;
+}
+
+.kz-r-src-card {
+  margin-bottom: 1.8797vh;
+  padding-left: 0.9375vw;
+  padding-right: 0.9375vw;
+  padding-top: 1.8797vh;
+  padding-bottom: 1.8797vh;
+  border-radius: 0.8333vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  flex-direction: column;
+}
+
+.kz-r-src-t {
+  font-size: 1.25vw;
+  line-height: 1.6667vw;
+  font-weight: 600;
+}
+
+.kz-r-src-sub {
+  margin-top: 0.7519vh;
+  font-size: 1.0417vw;
+  line-height: 1.4583vw;
+}
+
+/* ---------- 共享二维码分段宽度 ---------- */
+.aq-l-1 { width: 0.2083vw; }
+.aq-l-2 { width: 0.4167vw; }
+.aq-l-3 { width: 0.625vw; }
+.aq-l-4 { width: 0.8333vw; }
+.aq-l-5 { width: 1.0417vw; }
+.aq-l-6 { width: 1.25vw; }
+.aq-l-7 { width: 1.4583vw; }
+.aq-l-8 { width: 1.6667vw; }
+.aq-l-9 { width: 1.875vw; }
+.aq-l-10 { width: 2.0833vw; }
+.aq-l-11 { width: 2.2917vw; }
+.aq-l-12 { width: 2.5vw; }
+.aq-l-13 { width: 2.7083vw; }
+.aq-l-14 { width: 2.9167vw; }
+.aq-l-15 { width: 3.125vw; }
+.aq-l-16 { width: 3.3333vw; }
+.aq-l-17 { width: 3.5417vw; }
+.aq-l-18 { width: 3.75vw; }
+.aq-l-19 { width: 3.9583vw; }
+.aq-l-20 { width: 4.1667vw; }
+.aq-l-21 { width: 4.375vw; }
+.aq-l-22 { width: 4.5833vw; }
+.aq-l-23 { width: 4.7917vw; }
+.aq-l-24 { width: 5vw; }
+.aq-l-25 { width: 5.2083vw; }
+.aq-l-26 { width: 5.4167vw; }
+.aq-l-27 { width: 5.625vw; }
+.aq-l-28 { width: 5.8333vw; }
+.aq-l-29 { width: 6.0417vw; }
+.aq-l-30 { width: 6.25vw; }
+.aq-l-31 { width: 6.4583vw; }
+.aq-l-32 { width: 6.6667vw; }
+.aq-l-33 { width: 6.875vw; }
+.aq-l-34 { width: 7.0833vw; }
+.aq-l-35 { width: 7.2917vw; }
+.aq-l-36 { width: 7.5vw; }
+.aq-l-37 { width: 7.7083vw; }
+.aq-l-38 { width: 7.9167vw; }
+.aq-l-39 { width: 8.125vw; }
+.aq-l-40 { width: 8.3333vw; }
+.aq-l-41 { width: 8.5417vw; }
+.aq-l-42 { width: 8.75vw; }
+.aq-l-43 { width: 8.9583vw; }
+.aq-l-44 { width: 9.1667vw; }
+.aq-l-45 { width: 9.375vw; }
+.aq-l-46 { width: 9.5833vw; }
+.aq-l-47 { width: 9.7917vw; }
+.aq-l-48 { width: 10vw; }
+.aq-l-49 { width: 10.2083vw; }
+.aq-l-50 { width: 10.4167vw; }
+.qr-dark { background-color: #000000; }
