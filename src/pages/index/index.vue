@@ -326,8 +326,10 @@
               >
                 <text class="kz-chip-t" :style="detSrcIdx === sIdx ? theme.s.chipTextOn : theme.s.chipText" @click="onPickDetSource(sIdx)">{{ src.label }}</text>
               </div>
-              <div v-if="detRoads.length > 1" v-for="(rd, rIdx) in detRoads" :key="rd.name" class="kz-chip" :style="detRoadIdx === rIdx ? theme.s.chipOn : theme.s.chip" @click="onPickDetRoad(rIdx)">
-                <text class="kz-chip-t" :style="detRoadIdx === rIdx ? theme.s.chipTextOn : theme.s.chipText" @click="onPickDetRoad(rIdx)">{{ rd.name }}</text>
+              <div v-if="detRoads.length > 1" class="kz-chip-row">
+                <div v-for="(rd, rIdx) in detRoads" :key="rd.name" class="kz-chip" :style="detRoadIdx === rIdx ? theme.s.chipOn : theme.s.chip" @click="onPickDetRoad(rIdx)">
+                  <text class="kz-chip-t" :style="detRoadIdx === rIdx ? theme.s.chipTextOn : theme.s.chipText" @click="onPickDetRoad(rIdx)">{{ rd.name }}</text>
+                </div>
               </div>
             </div>
           </scroller>
@@ -461,6 +463,11 @@
               </div>
             </div>
             <div v-if="playRightTab === 'sources'" class="kz-rpad">
+              <div v-if="detRoads.length > 1" class="kz-r-ep-grid">
+                <div v-for="(rd, rIdx) in detRoads" :key="rd.name + '_' + rIdx" class="kz-r-ep" :style="detRoadIdx === rIdx ? theme.s.chipOn : theme.s.card" @click="onSwitchRoadInPlay(rIdx)">
+                  <text class="kz-r-ep-t" :style="detRoadIdx === rIdx ? theme.s.chipTextOn : theme.s.text" @click="onSwitchRoadInPlay(rIdx)">{{ rd.name }}</text>
+                </div>
+              </div>
               <div v-for="(src, sIdx) in detSources" :key="src.key" class="kz-r-src-card" :style="detSrcIdx === sIdx ? theme.s.chipOn : theme.s.card" @click="onSwitchSourceInPlay(sIdx)">
                 <text class="kz-r-src-t" :style="detSrcIdx === sIdx ? theme.s.chipTextOn : theme.s.text" @click="onSwitchSourceInPlay(sIdx)">{{ src.label }}</text>
                 <text class="kz-r-src-sub" :style="theme.s.textDim" @click="onSwitchSourceInPlay(sIdx)">{{ src.roads ? src.roads.length + ' 条线路' : '点击解析' }}</text>
@@ -581,6 +588,8 @@ export default {
       aboutQrRows: [],
       detAnime: {},
       detSources: [],
+      detRoads: [],
+      detEpisodes: [],
       detSrcIdx: 0,
       detRoadIdx: 0,
       detMatching: false,
@@ -668,14 +677,6 @@ export default {
     },
     detCurrentSource() {
       return this.detSources[this.detSrcIdx] || null;
-    },
-    detRoads() {
-      const s = this.detCurrentSource;
-      return (s && Array.isArray(s.roads)) ? s.roads : [];
-    },
-    detEpisodes() {
-      const r = this.detRoads[this.detRoadIdx];
-      return (r && Array.isArray(r.episodes)) ? r.episodes : [];
     },
     playTitle() {
       return (this.detAnime && (this.detAnime.nameCn || this.detAnime.name)) || '番剧播放';
@@ -929,10 +930,19 @@ export default {
       this.collects = upsertCollect(this.collects, this.detAnime, next || 'none');
       saveCollects(this.collects);
     },
-    async onOpenDetail(anime) {
+    syncDetLists() {
+      const s = this.detSources[this.detSrcIdx] || null;
+      const roads = (s && Array.isArray(s.roads)) ? s.roads : [];
+      this.detRoads = roads;
+      const r = roads[this.detRoadIdx] || roads[0] || null;
+      this.detEpisodes = (r && Array.isArray(r.episodes)) ? r.episodes : [];
+    },
+    onOpenDetail(anime) {
       if (!anime) return;
       this.detAnime = Object.assign({}, anime);
       this.detSources = [];
+      this.detRoads = [];
+      this.detEpisodes = [];
       this.detSrcIdx = 0;
       this.detRoadIdx = 0;
       this.detStateText = '正在匹配播放源…';
@@ -1003,13 +1013,24 @@ export default {
       if (!force && this.detSources.length) return;
       this.detMatching = true;
       this.detSources = [];
+      this.detRoads = [];
+      this.detEpisodes = [];
       this.detSrcIdx = 0;
       this.detRoadIdx = 0;
       this.detStateText = '正在聚合搜索播放源…';
       const enabled = this.rules.filter((x) => x.enabled !== false);
+      const shortKw = kw.replace(/第[一二三四五六七八九十0-9]+[季期部赛段].*$/, '').replace(/[，,。！!？?&]+/g, ' ').trim();
+      const parts = shortKw.split(/\s+/).filter((x) => x.length >= 2);
+      const altKw = parts.length > 1 ? parts[parts.length - 1] : '';
       let firstLoaded = false;
       await Promise.all(enabled.map(async (rule) => {
-        const res = await searchByRule(rule, kw);
+        let res = await searchByRule(rule, kw);
+        if ((!res || !res.ok || !res.items || !res.items.length) && shortKw && shortKw !== kw) {
+          res = await searchByRule(rule, shortKw);
+        }
+        if ((!res || !res.ok || !res.items || !res.items.length) && altKw && altKw !== shortKw) {
+          res = await searchByRule(rule, altKw);
+        }
         if (res && res.ok && Array.isArray(res.items) && res.items.length) {
           const best = res.items[0];
           this.detSources.push({
@@ -1034,15 +1055,19 @@ export default {
       const src = this.detSources[sIdx];
       if (!src) return;
       if (Array.isArray(src.roads)) {
+        this.syncDetLists();
         this.detStateText = this.detEpisodes.length ? '' : '该源暂无剧集列表';
         return;
       }
+      this.detRoads = [];
+      this.detEpisodes = [];
       this.detStateText = '正在解析选集列表…';
       const r = await fetchChaptersByRule(src.rule, src.src);
       if (this.detSrcIdx !== sIdx) return;
       const roads = (r && r.ok && Array.isArray(r.roads)) ? r.roads : [];
-      this.$set(this.detSources, sIdx, Object.assign({}, src, { roads: roads }));
+      src.roads = roads;
       this.detRoadIdx = 0;
+      this.syncDetLists();
       if (!this.detEpisodes.length && autoFallback && sIdx + 1 < this.detSources.length) {
         this.detSrcIdx = sIdx + 1;
         this.ensureSourceChapters(sIdx + 1, true);
@@ -1054,10 +1079,11 @@ export default {
     onPickDetSource(sIdx) {
       this.detSrcIdx = sIdx;
       this.detRoadIdx = 0;
-      this.ensureSourceChapters(sIdx);
+      this.ensureSourceChapters(sIdx, false);
     },
     onPickDetRoad(rIdx) {
       this.detRoadIdx = rIdx;
+      this.syncDetLists();
     },
     onBackFromDetail() {
       this.mode = 'browse';
@@ -1078,8 +1104,24 @@ export default {
       this.play = { state: 'loading', positionMs: startMs || 0, durationMs: 0, videoWidth: 1280, videoHeight: 720 };
       keepScreenOn();
 
-      const res = await resolveEpisodeStream(src.rule, ep.url);
+      let res = await resolveEpisodeStream(src.rule, ep.url);
       if (this.mode !== 'play') return;
+      if ((!res || !res.ok || !res.url) && this.detRoads.length > 1) {
+        for (let rIdx = 0; rIdx < this.detRoads.length; rIdx++) {
+          if (rIdx === this.detRoadIdx) continue;
+          const altEp = this.detRoads[rIdx] && this.detRoads[rIdx].episodes && this.detRoads[rIdx].episodes[eIdx];
+          if (!altEp || !altEp.url) continue;
+          this.playStatusText = '尝试切换线路 ' + (rIdx + 1) + '…';
+          const altRes = await resolveEpisodeStream(src.rule, altEp.url);
+          if (this.mode !== 'play') return;
+          if (altRes && altRes.ok && altRes.url) {
+            this.detRoadIdx = rIdx;
+            this.syncDetLists();
+            res = altRes;
+            break;
+          }
+        }
+      }
       if (!res || !res.ok || !res.url) {
         this.play.state = 'error';
         this.playStatusText = (res && res.message) || '视频地址解析失败';
@@ -1230,6 +1272,12 @@ export default {
     },
     onSwitchPlayRight(t) {
       this.playRightTab = t;
+    },
+    onSwitchRoadInPlay(rIdx) {
+      this.detRoadIdx = rIdx;
+      this.syncDetLists();
+      const targetIdx = Math.min(this.playEpIdx, Math.max(0, this.detEpisodes.length - 1));
+      if (this.detEpisodes[targetIdx]) this.startPlayEpisode(targetIdx, 0);
     },
     async onSwitchSourceInPlay(sIdx) {
       this.detSrcIdx = sIdx;

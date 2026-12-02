@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { buildTheme, THEME_COLORS, THEME_MODES } from '../src/services/kazumi/theme.js';
 import { normalizeCoverUrl, seasonRange, normalizeBangumiSubject } from '../src/services/kazumi/bangumi.js';
-import { evalJsonFirst, evalXPathNodes, parseHtmlTree, nodeText, resolveUrl, extractMediaFromHtml } from '../src/services/kazumi/rules.js';
+import { evalJsonFirst, evalXPathNodes, parseHtmlTree, nodeText, resolveUrl, extractMediaFromHtml, normalizeRule } from '../src/services/kazumi/rules.js';
 import { parseDanmakuXml, parseDanmakuJson, buildFeedText, dmModeToInt } from '../src/services/kazumi/danmaku.js';
 import { upsertCollect, pushHistory, pushSearchHistory, normalizeSettings } from '../src/services/kazumi/library.js';
 import { buildLayout, layoutStyles } from '../src/services/layout.js';
@@ -30,6 +30,8 @@ assert.equal(subj.score, 8.5);
 
 // 3. Rules
 assert.equal(resolveUrl('https://a.com/x/y', '/v/1'), 'https://a.com/v/1');
+assert.equal(resolveUrl('https://www.agedm.io/', 'http://www.agedm.io/detail/1'), 'https://www.agedm.io/detail/1');
+assert.equal(normalizeRule({ name: 'old', deprecated: true }), null);
 assert.equal(evalJsonFirst({ data: { list: [{ url: 'https://v.mp4' }] } }, '$.data.list[0].url'), 'https://v.mp4');
 const nodes = evalXPathNodes(parseHtmlTree('<div class="item"><a href="/ep/1">第1集</a></div>'), '//div[@class="item"]/a');
 assert.equal(nodes.length, 1);

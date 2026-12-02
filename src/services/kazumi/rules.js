@@ -168,7 +168,7 @@ export const BUILTIN_RULES = [
 ];
 
 export function normalizeRule(raw) {
-  if (!raw || typeof raw !== 'object' || !raw.name) return null;
+  if (!raw || typeof raw !== 'object' || !raw.name || raw.deprecated) return null;
   return {
     api: String(raw.api || '5'),
     type: String(raw.type || 'anime'),
@@ -244,7 +244,14 @@ export async function fetchRuleJson(name, mirrorMode) {
 export function resolveUrl(base, rel) {
   const s = String(rel || '').trim();
   if (!s) return '';
-  if (/^https?:\/\//i.test(s)) return s;
+  if (/^https?:\/\//i.test(s)) {
+    const bm = /^https:\/\/([^/]+)/i.exec(String(base || '').trim());
+    const sm = /^http:\/\/([^/]+)(\/.*)?$/i.exec(s);
+    if (bm && sm && bm[1].toLowerCase() === sm[1].toLowerCase()) {
+      return 'https://' + sm[1] + (sm[2] || '');
+    }
+    return s;
+  }
   if (s.indexOf('//') === 0) return 'https:' + s;
   const b = String(base || '').trim();
   if (!b) return s;
@@ -817,7 +824,21 @@ export async function fetchChaptersByRule(rule, src) {
     }
     const tree = parseHtmlTree(r.body);
     let roadNodes = evalXPathNodes(tree, rule.chapterRoads || '//ul');
-    if (!roadNodes.length) roadNodes = [tree];
+    let usedTreeFallback = false;
+    if (!roadNodes.length) {
+      const altRoads = [
+        "//div[contains(@id, 'playlist')]//ul",
+        "//div[contains(@class, 'playlist')]//ul",
+        "//ul[contains(@class, 'play') or contains(@class, 'list') or contains(@class, 'ep')]"
+      ];
+      for (let a = 0; a < altRoads.length && !roadNodes.length; a++) {
+        roadNodes = evalXPathNodes(tree, altRoads[a]);
+      }
+    }
+    if (!roadNodes.length) {
+      roadNodes = [tree];
+      usedTreeFallback = true;
+    }
     const roads = [];
     for (let i = 0; i < roadNodes.length; i++) {
       const anchors = evalXPathNodes(roadNodes[i], rule.chapterResult || './/a');
@@ -826,11 +847,13 @@ export async function fetchChaptersByRule(rule, src) {
         const a = anchors[j];
         const href = typeof a === 'string' ? a : (a.attrs && a.attrs.href) || '';
         const name = typeof a === 'string' ? ('第' + (j + 1) + '集') : (nodeText(a) || ('第' + (j + 1) + '集'));
-        if (!href || href.charAt(0) === '#') continue;
+        if (!href || href.charAt(0) === '#' || href.indexOf('javascript:') === 0) continue;
+        if (usedTreeFallback && !/(?:\/play\/|\/vod\/play|\/ep\/|\/watch\/|\/v\/)/i.test(href)) continue;
         eps.push({ name: name, url: resolveUrl(rule.baseURL, href), danmakuUrl: '' });
       }
       if (eps.length) roads.push({ name: '线路 ' + (roads.length + 1), episodes: eps });
     }
+    logWarn('[rules] chapters ' + rule.name + ' url=' + detailUrl + ' http=' + r.statusCode + ' len=' + r.body.length + ' roadNodes=' + roadNodes.length + ' roads=' + roads.length);
     return { ok: true, roads: roads };
   } catch (e) {
     logWarn('[rules] chapters ' + rule.name + ' err: ' + (e && e.message));
