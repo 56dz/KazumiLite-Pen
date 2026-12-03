@@ -10,6 +10,8 @@ export const COLLECT_TYPES = [
   { id: 'dropped', label: '抛弃' }
 ];
 
+export const BUFFER_SEC_OPTIONS = [0, 2, 3, 5, 8, 15];
+
 export const DEFAULT_SETTINGS = {
   version: 1,
   themeColor: 'green',
@@ -19,7 +21,8 @@ export const DEFAULT_SETTINGS = {
   imageAccel: 'mirror',
   dmMode: DM_MODE_DEFAULT,
   dmSize: DM_SIZE_DEFAULT,
-  autoNextEp: true
+  autoNextEp: true,
+  bufferSec: 3
 };
 
 export function normalizeSettings(raw) {
@@ -33,6 +36,9 @@ export function normalizeSettings(raw) {
   if (raw.dmMode === 'off' || raw.dmMode === 'quarter' || raw.dmMode === 'half' || raw.dmMode === 'full') base.dmMode = raw.dmMode;
   if (raw.dmSize === 'small' || raw.dmSize === 'mid' || raw.dmSize === 'large') base.dmSize = raw.dmSize;
   if (typeof raw.autoNextEp === 'boolean') base.autoNextEp = raw.autoNextEp;
+  if (typeof raw.bufferSec === 'number' && isFinite(raw.bufferSec) && raw.bufferSec >= 0 && raw.bufferSec <= 30) {
+    base.bufferSec = Math.round(raw.bufferSec);
+  }
   return base;
 }
 

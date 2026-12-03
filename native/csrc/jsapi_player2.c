@@ -329,6 +329,10 @@ static JSValue js_open(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     req->cropY = (argc >= 22) ? (int)arg_int(ctx, argc, argv, 21, 0) : 0;
     if (req->cropX < 0 || req->cropX > 2048) req->cropX = 0;
     if (req->cropY < 0 || req->cropY > 2048) req->cropY = 0;
+    /* 第 23 位 = 视频缓冲时长（ms，0=关闭，缺省 3000，范围 0..30000） */
+    req->bufferMs = (argc >= 23) ? (int)arg_int(ctx, argc, argv, 22, 3000) : 3000;
+    if (req->bufferMs < 0) req->bufferMs = 0;
+    if (req->bufferMs > 30000) req->bufferMs = 30000;
 
     JS_FreeCString(ctx, input);
     if (audio_dev) JS_FreeCString(ctx, audio_dev);

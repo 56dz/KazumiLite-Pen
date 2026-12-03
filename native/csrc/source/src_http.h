@@ -153,4 +153,7 @@ int pb2_src_reap_if_dead(pb2_src_t *s);
  */
 void pb2_src_cleanup_stale(void);
 
+/* 从 ffmpeg stderr 日志解析输入总时长（毫秒），未解析到返回 0 */
+long long pb2_src_probe_duration_ms(const pb2_src_t *s);
+
 #endif /* PENBILI_PB2_SRC_HTTP_H */

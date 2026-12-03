@@ -3,6 +3,7 @@
 // 以及从播放页 HTML / API / player_aaaa / iframe 中提取可直连 ffmpeg+MPP 硬解的 .mp4 / .m3u8 地址。
 import { httpGet, httpGetJson, httpPostJson } from '../net.js';
 import { KEYS, getJson, setJson, logWarn } from '../storage.js';
+import { executeHtmlInSandbox } from './js_sandbox.js';
 
 export const RULES_SHOP_GITCODE = 'https://raw.gitcode.com/gh_mirrors/ka/KazumiRules/raw/main/';
 export const RULES_SHOP_GITHUB = 'https://raw.githubusercontent.com/Predidit/KazumiRules/main/';
@@ -131,10 +132,10 @@ export const BUILTIN_RULES = [
     searchURL: 'https://www.7sefun.top/vodsearch/-------------.html?wd=@keyword',
     searchMode: 'xpath',
     chapterMode: 'xpath',
-    searchList: "//div[contains(@class,'module-card-item')]",
-    searchName: ".//a[contains(@class,'module-card-item-title')]",
-    searchResult: ".//a[contains(@class,'module-card-item-title')]",
-    chapterRoads: "//div[contains(@class,'module-play-list-content')]",
+    searchList: "//div[contains(@class,'video')][contains(@class,'anim')]",
+    searchName: "//div[@class='video-by']",
+    searchResult: "//a[@class='video-wrapper']",
+    chapterRoads: "//div[contains(@class,'vod-play-list-container')]",
     chapterResult: './/a',
     referer: 'https://www.7sefun.top/'
   },
@@ -190,7 +191,12 @@ export function normalizeRule(raw) {
     chapterResult: String(raw.chapterResult || ''),
     referer: String(raw.referer || ''),
     searchApiConfig: raw.searchApiConfig || null,
-    chapterApiConfig: raw.chapterApiConfig || null
+    chapterApiConfig: raw.chapterApiConfig || null,
+    probeStatus: raw.probeStatus ? String(raw.probeStatus) : '',
+    probeReason: raw.probeReason ? String(raw.probeReason) : '',
+    speedKBps: typeof raw.speedKBps === 'number' && isFinite(raw.speedKBps) ? Math.max(0, Math.round(raw.speedKBps)) : 0,
+    latencyMs: typeof raw.latencyMs === 'number' && isFinite(raw.latencyMs) ? Math.max(0, Math.round(raw.latencyMs)) : 0,
+    speedText: raw.speedText ? String(raw.speedText) : ''
   };
 }
 
@@ -199,8 +205,35 @@ export async function loadRules() {
   if (Array.isArray(saved) && saved.length > 0) {
     const out = [];
     for (let i = 0; i < saved.length; i++) {
-      const r = normalizeRule(saved[i]);
-      if (r) out.push(r);
+      let r = normalizeRule(saved[i]);
+      if (!r) continue;
+      // 自动迁移旧版 7sefun / giriGiriLove 失效规则（保留用户的开关与测速记录）
+      if (r.name === '7sefun' && (!r.searchName || r.searchName.indexOf('video-by') < 0)) {
+        const fresh = BUILTIN_RULES.find((b) => b.name === '7sefun');
+        if (fresh) {
+          r = normalizeRule(Object.assign({}, fresh, {
+            enabled: r.enabled,
+            probeStatus: r.probeStatus,
+            probeReason: r.probeReason,
+            speedKBps: r.speedKBps,
+            latencyMs: r.latencyMs,
+            speedText: r.speedText
+          }));
+        }
+      } else if (r.name === 'giriGiriLove' && r.searchMode !== 'api') {
+        const fresh = BUILTIN_RULES.find((b) => b.name === 'giriGiriLove');
+        if (fresh) {
+          r = normalizeRule(Object.assign({}, fresh, {
+            enabled: r.enabled,
+            probeStatus: r.probeStatus,
+            probeReason: r.probeReason,
+            speedKBps: r.speedKBps,
+            latencyMs: r.latencyMs,
+            speedText: r.speedText
+          }));
+        }
+      }
+      out.push(r);
     }
     if (out.length > 0) return out;
   }
@@ -681,10 +714,10 @@ async function execApiRequest(reqCfg, vars, rule) {
   const rawUrl = renderTemplate(reqCfg.url || '', vars);
   if (method === 'POST') {
     const bodyObj = renderDeep(reqCfg.body || {}, vars);
-    return httpPostJson(rawUrl, bodyObj, { headers: baseHeaders, timeout: 10000 });
+    return httpPostJson(rawUrl, bodyObj, { headers: baseHeaders, timeout: 15000 });
   }
   const url = buildQueryUrl(rawUrl, reqCfg.query, vars);
-  return httpGetJson(url, { headers: baseHeaders, timeout: 10000 });
+  return httpGetJson(url, { headers: baseHeaders, timeout: 15000 });
 }
 
 export async function searchByRule(rule, keyword) {
@@ -862,7 +895,7 @@ export async function fetchChaptersByRule(rule, src) {
 }
 
 // ---------------- 纯 HTTP / JS 视频流提取（无需 WebView） ----------------
-const DIRECT_MEDIA_RE = /^https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4|flv|mkv|webm)(?:[?#][^\s"'<>]*)?$/i;
+const DIRECT_MEDIA_RE = /^https?:\/\/[^\s"'<>?#]+\.(?:m3u8|mp4|flv|mkv|webm)(?:[?#][^\s"'<>]*)?$/i;
 
 function decodeBase64Ascii(str) {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
@@ -884,10 +917,28 @@ function decodeBase64Ascii(str) {
   return out;
 }
 
+function unescapeJsUrl(s) {
+  return String(s || '')
+    .replace(/\\u002f/gi, '/')
+    .replace(/\\u003a/gi, ':')
+    .replace(/\\u003f/gi, '?')
+    .replace(/\\u0026/gi, '&')
+    .replace(/\\u003d/gi, '=')
+    .replace(/\\\//g, '/')
+    .trim();
+}
+
+function isMediaStreamUrl(u) {
+  return /^https?:\/\/[^\s"'<>?#]+\.(?:m3u8|mp4|flv|mkv|webm)(?:[?#][^\s"'<>]*)?$/i.test(u);
+}
+
 export function extractMediaFromHtml(html, baseUrl) {
-  const src = String(html || '');
-  // 1) MacCMS player_aaaa
-  const pa = /player_aaaa\s*=\s*(\{[\s\S]*?\})\s*(?:;|<\/script>)/i.exec(src);
+  const rawSrc = String(html || '');
+  const src = rawSrc.replace(/\\u002f/gi, '/').replace(/\\u003a/gi, ':');
+  let maccmsHint = null;
+
+  // 1) MacCMS player_aaaa / player_data
+  const pa = /player_(?:aaaa|data)\s*=\s*(\{[\s\S]*?\})\s*(?:;|<\/script>)/i.exec(rawSrc);
   if (pa) {
     try {
       const obj = JSON.parse(pa[1]);
@@ -897,32 +948,58 @@ export function extractMediaFromHtml(html, baseUrl) {
       } else if (obj.encrypt === 2 || obj.encrypt === '2') {
         try { u = decodeURIComponent(decodeBase64Ascii(u)); } catch (e) { /* keep */ }
       }
-      u = u.replace(/\\\//g, '/').trim();
-      if (/^https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4|flv)/i.test(u)) {
-        return { url: u, kind: 'player_aaaa' };
-      }
+      u = unescapeJsUrl(u);
+      if (isMediaStreamUrl(u)) return { url: u, kind: 'player_aaaa' };
+      if (/^https?:\/\/[^\s"'<>]+$/i.test(u)) return { iframes: [u], kind: 'player_aaaa_url' };
+      if (u && obj.from) maccmsHint = { from: String(obj.from), url: u };
     } catch (e) { /* continue */ }
   }
-  // 2) 直接嵌入在 HTML/JS 里的 m3u8 / mp4 URL
-  const mediaMatches = src.match(/https?:(?:\\\/\\\/|\/\/)[^\s"'<>\\]+\.(?:m3u8|mp4)(?:[^\s"'<>\\]*)/gi);
+
+  // 2) 直接或转义嵌入在 HTML/JS 里的 m3u8 / mp4 / flv URL
+  const mediaMatches = src.match(/https?:(?:\\\/\\\/|\/\/)[^\s"'<>\\]+\.(?:m3u8|mp4|flv)(?:[^\s"'<>\\]*)/gi);
   if (mediaMatches && mediaMatches.length) {
     for (let i = 0; i < mediaMatches.length; i++) {
-      const cand = mediaMatches[i].replace(/\\\//g, '/');
-      if (!/logo|poster|preview|thumb|ad\.mp4/i.test(cand)) {
+      const cand = unescapeJsUrl(mediaMatches[i]);
+      if (!/logo|poster|preview|thumb|ad\.mp4|avatar/i.test(cand)) {
         return { url: cand, kind: 'regex' };
       }
     }
   }
-  // 3) <video> / <source>
+
+  // 3) 扫描脚本中的 Base64 编码 URL (atob / Base64.decode 常见形态: "aHR0cHM6..." / "aHR0cDov...")
+  const b64Matches = rawSrc.match(/aHR0c(?:HM6|Dov)[A-Za-z0-9+/=]{12,}/g);
+  if (b64Matches && b64Matches.length) {
+    for (let i = 0; i < b64Matches.length; i++) {
+      try {
+        const dec = unescapeJsUrl(decodeBase64Ascii(b64Matches[i]));
+        if (isMediaStreamUrl(dec)) return { url: dec, kind: 'base64' };
+      } catch (e) { /* skip */ }
+    }
+  }
+
+  // 4) JS 变量赋值 / <video> / <source>
+  const jsVar = /(?:playurl|videoUrl|vurl|realUrl|mediaUrl|src|file)\s*[:=]\s*["']((?:https?:)?\/\/[^"']+\.(?:m3u8|mp4|flv)[^"']*)["']/i.exec(src);
+  if (jsVar && jsVar[1]) {
+    return { url: resolveUrl(baseUrl, jsVar[1]), kind: 'js_var' };
+  }
   const vm = /<(?:video|source)[^>]+src=["']([^"']+)["']/i.exec(src);
   if (vm && vm[1]) {
     const vu = resolveUrl(baseUrl, vm[1]);
     if (/^https?:\/\//i.test(vu)) return { url: vu, kind: 'video_tag' };
   }
-  // 4) <iframe> 嵌套播放器页（供上层单跳跟踪）
-  const im = /<iframe[^>]+src=["']([^"']+)["']/i.exec(src);
-  if (im && im[1]) {
-    return { iframe: resolveUrl(baseUrl, im[1]), kind: 'iframe' };
+
+  // 5) 收集所有非广告 <iframe>（支持多跳跟踪）
+  const iframes = [];
+  const ifRe = /<iframe[^>]+src=["']([^"']+)["']/gi;
+  let im;
+  while ((im = ifRe.exec(rawSrc)) !== null) {
+    const iu = resolveUrl(baseUrl, im[1]);
+    if (/^https?:\/\//i.test(iu) && !/about:blank|doubleclick|googlesyndication|baidu\.com/i.test(iu)) {
+      if (iframes.indexOf(iu) < 0) iframes.push(iu);
+    }
+  }
+  if (iframes.length || maccmsHint) {
+    return { iframes: iframes, iframe: iframes[0] || '', maccms: maccmsHint, kind: 'iframe' };
   }
   return null;
 }
@@ -956,6 +1033,83 @@ export async function probeM3u8DurationMs(m3u8Url, headers) {
   }
 }
 
+async function resolveFromMaccmsPlayer(maccms, pageUrl, hdrs) {
+  if (!maccms || !maccms.from || !maccms.url) return null;
+  const reqHdrs = Object.assign({}, hdrs, { Referer: pageUrl });
+  // 1) 优先查 /static/js/playerconfig.js 中的 MacPlayerConfig.player_list[from].parse（标准 MacCMS v10）
+  try {
+    const cfgUrl = resolveUrl(pageUrl, '/static/js/playerconfig.js');
+    const cr = await httpGet(cfgUrl, { headers: reqHdrs, timeout: 6000 });
+    if (cr && cr.statusCode >= 200 && cr.statusCode < 300 && cr.body) {
+      const txt = String(cr.body);
+      const escFrom = maccms.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const fm = new RegExp('"' + escFrom + '"\\s*:\\s*\\{[^}]*"parse"\\s*:\\s*"([^"]+)"', 'i').exec(txt);
+      let parseBase = fm && fm[1] ? unescapeJsUrl(fm[1]) : '';
+      if (!parseBase) {
+        const gm = /"parse"\s*:\s*"([^"]+)"/i.exec(txt);
+        if (gm && gm[1]) parseBase = unescapeJsUrl(gm[1]);
+      }
+      if (parseBase) {
+        return resolveUrl(pageUrl, parseBase) + encodeURIComponent(maccms.url);
+      }
+    }
+  } catch (e) { /* continue */ }
+  // 2) 回退查 /static/player/<from>.js
+  try {
+    const jsUrl = resolveUrl(pageUrl, '/static/player/' + encodeURIComponent(maccms.from) + '.js');
+    const r = await httpGet(jsUrl, { headers: reqHdrs, timeout: 6000 });
+    if (!(r.statusCode >= 200 && r.statusCode < 300) || !r.body) return null;
+    const m = /src\s*=\s*["']([^"']+\?url=)["']|["'](https?:\/\/[^"']+\?url=)["']/i.exec(r.body);
+    const parserBase = (m && (m[1] || m[2])) || '';
+    if (!parserBase) return null;
+    return resolveUrl(pageUrl, parserBase) + encodeURIComponent(maccms.url);
+  } catch (e) {
+    return null;
+  }
+}
+
+async function followMediaExtract(url, refUrl, hdrs, ua, depth, visited) {
+  if (!url || depth > 3 || visited[url]) return null;
+  visited[url] = true;
+  const reqHdrs = Object.assign({}, hdrs);
+  if (refUrl) reqHdrs.Referer = refUrl;
+  const r = await httpGet(url, { headers: reqHdrs, timeout: 10000 });
+  if (!(r.statusCode >= 200 && r.statusCode < 300) || !r.body) {
+    return { httpError: r.statusCode };
+  }
+  const hit = extractMediaFromHtml(r.body, url);
+  if (hit && hit.url) {
+    const dur = /\.m3u8(?:$|\?)/i.test(hit.url) ? await probeM3u8DurationMs(hit.url, reqHdrs) : 0;
+    return { ok: true, url: hit.url, referer: refUrl || url, userAgent: ua, durationMs: dur };
+  }
+  const nextUrls = (hit && Array.isArray(hit.iframes)) ? hit.iframes.slice(0, 3) : (hit && hit.iframe ? [hit.iframe] : []);
+  if (hit && hit.maccms) {
+    const macUrl = await resolveFromMaccmsPlayer(hit.maccms, url, reqHdrs);
+    if (macUrl && nextUrls.indexOf(macUrl) < 0) nextUrls.push(macUrl);
+    else if (!macUrl) logWarn('[rules] maccms miss from=' + hit.maccms.from + ' url=' + url.slice(0, 60));
+  }
+  for (let i = 0; i < nextUrls.length; i++) {
+    const sub = await followMediaExtract(nextUrls[i], url, hdrs, ua, depth + 1, visited);
+    if (sub && sub.ok) return sub;
+  }
+  // 静态提取与 iframe/maccms 追踪未命中时，仅在当前页本身就是播放器页（无下级 iframe/maccms 跳转）时启用 JS 沙箱，
+  // 避免在外层站点页（常含 15~20 个主题/统计脚本）白白耗时阻塞 QuickJS
+  if (!nextUrls.length && /<script\b/i.test(String(r.body || ''))) {
+    const sb = await executeHtmlInSandbox(r.body, url, { userAgent: ua, referer: refUrl || url, headers: hdrs });
+    if (sb && sb.ok && sb.url) {
+      const dur = /\.m3u8(?:$|\?)/i.test(sb.url) ? await probeM3u8DurationMs(sb.url, reqHdrs) : 0;
+      return { ok: true, url: sb.url, referer: refUrl || url, userAgent: ua, durationMs: dur };
+    }
+    if (sb && Array.isArray(sb.iframes)) {
+      for (let i = 0; i < Math.min(2, sb.iframes.length); i++) {
+        const sub2 = await followMediaExtract(sb.iframes[i], url, hdrs, ua, depth + 1, visited);
+        if (sub2 && sub2.ok) return sub2;
+      }
+    }
+  }
+  return null;
+}
+
 export async function resolveEpisodeStream(rule, epUrl) {
   const raw = String(epUrl || '').trim();
   if (!raw) return { ok: false, message: '集数地址为空' };
@@ -969,27 +1123,235 @@ export async function resolveEpisodeStream(rule, epUrl) {
   }
 
   try {
-    const r = await httpGet(raw, { headers: hdrs, timeout: 10000 });
-    if (!(r.statusCode >= 200 && r.statusCode < 300) || !r.body) {
-      return { ok: false, message: '播放页请求失败 HTTP ' + r.statusCode };
+    const res = await followMediaExtract(raw, referer, hdrs, ua, 0, {});
+    if (res && res.ok) return res;
+    if (res && res.httpError) {
+      return { ok: false, message: '播放页请求失败 HTTP ' + res.httpError };
     }
-    const hit = extractMediaFromHtml(r.body, raw);
-    if (hit && hit.url) {
-      const dur = /\.m3u8(?:$|\?)/i.test(hit.url) ? await probeM3u8DurationMs(hit.url, hdrs) : 0;
-      return { ok: true, url: hit.url, referer: referer || raw, userAgent: ua, durationMs: dur };
-    }
-    if (hit && hit.iframe) {
-      const r2 = await httpGet(hit.iframe, { headers: Object.assign({}, hdrs, { Referer: raw }), timeout: 10000 });
-      if (r2.statusCode >= 200 && r2.statusCode < 300 && r2.body) {
-        const hit2 = extractMediaFromHtml(r2.body, hit.iframe);
-        if (hit2 && hit2.url) {
-          const dur = /\.m3u8(?:$|\?)/i.test(hit2.url) ? await probeM3u8DurationMs(hit2.url, hdrs) : 0;
-          return { ok: true, url: hit2.url, referer: hit.iframe, userAgent: ua, durationMs: dur };
-        }
-      }
-    }
-    return { ok: false, message: '该源需要浏览器 JS 解析，暂未提取到直链（请尝试换源）' };
+    return { ok: false, message: '暂未提取到可用视频流（可能使用 WebAssembly/反爬加密，请换源或切线路）' };
   } catch (e) {
     return { ok: false, message: (e && e.message) || '流解析异常' };
   }
+}
+
+export function formatSpeedText(kbps) {
+  const v = Number(kbps) || 0;
+  if (v <= 0) return '';
+  if (v >= 1024) return (v / 1024).toFixed(1) + ' MB/s';
+  return Math.round(v) + ' KB/s';
+}
+
+// 测速单个视频流（m3u8 追到首个分片，mp4 直接 Range 拉 256KB），返回 { ok, speedKBps, latencyMs, speedText }
+export async function measureStreamSpeed(streamUrl, headers) {
+  const url = String(streamUrl || '').trim();
+  if (!url) return { ok: false, speedKBps: 0, latencyMs: 0, speedText: '' };
+  const hdrs = Object.assign({}, headers || {});
+  try {
+    let targetUrl = url;
+    let m3u8Latency = 0;
+    if (/\.m3u8(?:$|\?)/i.test(url)) {
+      const t0 = Date.now();
+      const r = await httpGet(url, { headers: hdrs, timeout: 6000 });
+      m3u8Latency = Math.max(1, Date.now() - t0);
+      if (!(r.statusCode >= 200 && r.statusCode < 300) || !r.body) {
+        return { ok: false, speedKBps: 0, latencyMs: m3u8Latency, speedText: '' };
+      }
+      let text = String(r.body);
+      let base = url;
+      if (text.indexOf('#EXT-X-STREAM-INF') >= 0) {
+        const lines = text.split(/\r?\n/);
+        for (let i = 0; i < lines.length; i++) {
+          const ln = lines[i].trim();
+          if (ln && ln.charAt(0) !== '#') {
+            base = resolveUrl(url, ln);
+            const r2 = await httpGet(base, { headers: hdrs, timeout: 6000 });
+            if (r2.statusCode >= 200 && r2.statusCode < 300 && r2.body) {
+              text = String(r2.body);
+            }
+            break;
+          }
+        }
+      }
+      const segLines = text.split(/\r?\n/);
+      let segUrl = '';
+      for (let i = 0; i < segLines.length; i++) {
+        const ln = segLines[i].trim();
+        if (ln && ln.charAt(0) !== '#') {
+          segUrl = resolveUrl(base, ln);
+          break;
+        }
+      }
+      if (!segUrl) {
+        const fallbackKBps = Math.max(10, Math.round(64 / (m3u8Latency / 1000)));
+        return { ok: true, speedKBps: fallbackKBps, latencyMs: m3u8Latency, speedText: formatSpeedText(fallbackKBps) };
+      }
+      targetUrl = segUrl;
+    }
+
+    const rangeHdrs = Object.assign({}, hdrs, { Range: 'bytes=0-262143' });
+    const t1 = Date.now();
+    try {
+      const sr = await httpGet(targetUrl, { headers: rangeHdrs, timeout: 6000 });
+      const elapsed = Math.max(1, Date.now() - t1);
+      if (!(sr.statusCode >= 200 && sr.statusCode < 300)) {
+        return { ok: false, speedKBps: 0, latencyMs: elapsed, speedText: '' };
+      }
+      const bodyLen = typeof sr.body === 'string' ? sr.body.length : 0;
+      const estBytes = sr.statusCode === 206 ? Math.max(bodyLen, 262144) : Math.max(bodyLen, 131072);
+      const speedKBps = Math.max(1, Math.round((estBytes / 1024) / (elapsed / 1000)));
+      return {
+        ok: true,
+        speedKBps: speedKBps,
+        latencyMs: elapsed,
+        speedText: formatSpeedText(speedKBps)
+      };
+    } catch (segErr) {
+      const elapsed = Math.max(1, Date.now() - t1);
+      const msg = String((segErr && segErr.message) || segErr || '');
+      // X6 Pro 上 libjsapi_httpjson.so 下载完 256KB 二进制视频片段后，JSON.parse 会因非 UTF-8 字节抛出 BAD_JSON，
+      // 此时底层 curl 实际已完成 256KB 传输，可直接按真实耗时估算速率。
+      if (/BAD_JSON/i.test(msg)) {
+        const speedKBps = Math.max(1, Math.round(256 / (elapsed / 1000)));
+        return {
+          ok: true,
+          speedKBps: speedKBps,
+          latencyMs: elapsed,
+          speedText: formatSpeedText(speedKBps)
+        };
+      }
+      if (m3u8Latency > 0) {
+        const fallbackKBps = Math.max(10, Math.round(64 / (m3u8Latency / 1000)));
+        return { ok: true, speedKBps: fallbackKBps, latencyMs: m3u8Latency, speedText: formatSpeedText(fallbackKBps) };
+      }
+      return { ok: false, speedKBps: 0, latencyMs: elapsed, speedText: '' };
+    }
+  } catch (e) {
+    return { ok: false, speedKBps: 0, latencyMs: 0, speedText: '' };
+  }
+}
+
+// 探测单条规则源是否可解析出可播放的视频流，并记录连接延迟与连接速率
+export async function probeRuleAvailability(rule, keyword) {
+  if (!rule) return { ok: false, available: false, reason: '规则为空', speedKBps: 0, latencyMs: 0, speedText: '' };
+  const kw = keyword || '葬送的芙莉莲';
+  const withTimeout = (promise, ms, fallback) => Promise.race([
+    promise,
+    new Promise((resolve) => setTimeout(() => resolve(fallback), ms))
+  ]);
+  const task = (async () => {
+    const tSearch = Date.now();
+    let sr = await searchByRule(rule, kw);
+    if (!sr || !sr.ok || !sr.items || !sr.items.length) {
+      // 偶发瞬时超时或 HTTP 0 时重试一次
+      sr = await searchByRule(rule, kw);
+    }
+    const searchLatency = Math.max(1, Date.now() - tSearch);
+    if (!sr || !sr.ok || !sr.items || !sr.items.length) {
+      return { ok: true, available: false, reason: (sr && sr.message) || '搜索无结果', speedKBps: 0, latencyMs: 0, speedText: '' };
+    }
+    const ch = await fetchChaptersByRule(rule, sr.items[0].src);
+    if (!ch || !ch.ok || !ch.roads || !ch.roads.length) {
+      return { ok: true, available: false, reason: (ch && ch.message) || '章节解析失败', speedKBps: 0, latencyMs: 0, speedText: '' };
+    }
+    const maxRoads = Math.min(2, ch.roads.length);
+    // 顺序探测前 2 条线路，避免同站点解析接口（如 dm.sbdl.cc/api.php）并发限流或互相抢占 QuickJS CPU
+    let resolvedStream = null;
+    for (let r = 0; r < maxRoads; r++) {
+      const ep = ch.roads[r] && ch.roads[r].episodes && ch.roads[r].episodes[0];
+      if (!ep || !ep.url) continue;
+      const st = await withTimeout(resolveEpisodeStream(rule, ep.url), 38000, { ok: false, url: '', timedOut: true })
+        .catch(() => ({ ok: false, url: '' }));
+      if (st && st.ok && st.url) {
+        resolvedStream = st;
+        break;
+      }
+    }
+    if (resolvedStream && resolvedStream.ok && resolvedStream.url) {
+      const spd = await measureStreamSpeed(resolvedStream.url, {
+        'User-Agent': resolvedStream.userAgent || RULE_UA,
+        Referer: resolvedStream.referer || ''
+      });
+      const speedKBps = (spd && spd.speedKBps) || 0;
+      const latencyMs = (spd && spd.latencyMs) || searchLatency;
+      const speedText = spd && spd.speedText ? spd.speedText : '';
+      const parts = ['可用'];
+      if (speedText) parts.push(speedText);
+      if (latencyMs > 0) parts.push(latencyMs + 'ms');
+      return {
+        ok: true,
+        available: true,
+        reason: parts.join(' · '),
+        url: resolvedStream.url,
+        speedKBps: speedKBps,
+        latencyMs: latencyMs,
+        speedText: speedText
+      };
+    }
+    return { ok: true, available: false, reason: '暂不支持解析', speedKBps: 0, latencyMs: 0, speedText: '' };
+  })();
+  const timeout = new Promise((resolve) => {
+    setTimeout(() => resolve({ ok: true, available: false, reason: '检测超时', speedKBps: 0, latencyMs: 0, speedText: '' }), 80000);
+  });
+  try {
+    return await Promise.race([task, timeout]);
+  } catch (e) {
+    return { ok: true, available: false, reason: (e && e.message) || '检测异常', speedKBps: 0, latencyMs: 0, speedText: '' };
+  }
+}
+
+export function sortRulesByPerformance(rules) {
+  const out = Array.isArray(rules) ? rules.slice() : [];
+  out.sort((a, b) => {
+    const ae = a && a.enabled !== false ? 1 : 0;
+    const be = b && b.enabled !== false ? 1 : 0;
+    if (ae !== be) return be - ae;
+    const as = (a && a.speedKBps) || 0;
+    const bs = (b && b.speedKBps) || 0;
+    if (bs !== as) return bs - as;
+    const al = (a && a.latencyMs > 0) ? a.latencyMs : 999999;
+    const bl = (b && b.latencyMs > 0) ? b.latencyMs : 999999;
+    return al - bl;
+  });
+  return out;
+}
+
+export async function probeAllRulesAvailability(rules, opts) {
+  const list = Array.isArray(rules) ? rules : [];
+  const o = opts || {};
+  const kw = o.keyword || '葬送的芙莉莲';
+  const onProgress = typeof o.onProgress === 'function' ? o.onProgress : null;
+  const out = list.slice();
+  const limit = 2;
+  let idx = 0;
+  let doneCount = 0;
+  let availCount = 0;
+
+  async function worker() {
+    while (idx < out.length) {
+      const i = idx++;
+      const rule = out[i];
+      const res = await probeRuleAvailability(rule, kw);
+      const avail = !!(res && res.available);
+      if (avail) availCount++;
+      out[i] = Object.assign({}, rule, {
+        enabled: avail,
+        probeStatus: avail ? 'ok' : 'fail',
+        probeReason: (res && res.reason) || (avail ? '可用' : '不可用'),
+        speedKBps: (res && res.speedKBps) || 0,
+        latencyMs: (res && res.latencyMs) || 0,
+        speedText: (res && res.speedText) || ''
+      });
+      logWarn('[probe] ' + rule.name + ' avail=' + avail + ' speed=' + out[i].speedKBps + ' lat=' + out[i].latencyMs + ' reason=' + out[i].probeReason);
+      doneCount++;
+      if (onProgress) {
+        try { onProgress(doneCount, out.length, out[i]); } catch (e) {}
+      }
+    }
+  }
+
+  const workers = [];
+  for (let w = 0; w < Math.min(limit, out.length); w++) workers.push(worker());
+  await Promise.all(workers);
+  const sorted = sortRulesByPerformance(out);
+  return { rules: sorted, availableCount: availCount, totalCount: sorted.length };
 }

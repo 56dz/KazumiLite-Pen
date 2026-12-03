@@ -4,6 +4,7 @@ const MEMORY = {};
 export const KEYS = {
   settings: 'kazumi_settings',
   rules: 'kazumi_rules',
+  ruleProbeDone: 'kazumi_rule_probe_done_v2',
   collects: 'kazumi_collects',
   history: 'kazumi_history',
   searchHistory: 'kazumi_search_history',

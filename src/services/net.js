@@ -194,6 +194,21 @@ export async function httpPost(url, body, opts) {
   const limit = o.timeout || 15000;
   const mod = await loadHttpJson();
   if (!mod || typeof mod.startPost !== 'function') {
+    const api = httpApi();
+    if (api) {
+      return new Promise((resolve, reject) => {
+        const options = { url: url, method: 'POST', data: String(body == null ? '' : body), timeout: limit };
+        const header = toRuntimeHeader(o.headers);
+        if (header) options.header = header;
+        const ret = api.request(options, (res, err) => {
+          if (err) reject(err);
+          else resolve(unwrapResponse(res));
+        });
+        if (ret && typeof ret.then === 'function') {
+          ret.then((res) => resolve(unwrapResponse(res)), reject);
+        }
+      });
+    }
     throw new Error('NET_NATIVE_MISSING: 缺少 libjsapi_httpjson.so');
   }
   const id = mod.startPost(url, headersToLines(o.headers), String(body == null ? '' : body), limit);

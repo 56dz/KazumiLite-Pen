@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { buildTheme, THEME_COLORS, THEME_MODES } from '../src/services/kazumi/theme.js';
 import { normalizeCoverUrl, seasonRange, normalizeBangumiSubject } from '../src/services/kazumi/bangumi.js';
-import { evalJsonFirst, evalXPathNodes, parseHtmlTree, nodeText, resolveUrl, extractMediaFromHtml, normalizeRule } from '../src/services/kazumi/rules.js';
+import { evalJsonFirst, evalXPathNodes, parseHtmlTree, nodeText, resolveUrl, extractMediaFromHtml, normalizeRule, formatSpeedText } from '../src/services/kazumi/rules.js';
+import { executeHtmlInSandbox, polyfillAtob, polyfillBtoa } from '../src/services/kazumi/js_sandbox.js';
 import { parseDanmakuXml, parseDanmakuJson, buildFeedText, dmModeToInt } from '../src/services/kazumi/danmaku.js';
 import { upsertCollect, pushHistory, pushSearchHistory, normalizeSettings } from '../src/services/kazumi/library.js';
 import { buildLayout, layoutStyles } from '../src/services/layout.js';
@@ -56,9 +57,33 @@ assert.equal(cols.length, 1);
 assert.equal(upsertCollect(cols, { id: 1 }, 'none').length, 0);
 assert.equal(pushHistory([], { key: 'k1', name: 'A', epName: '1' }).length, 1);
 assert.deepEqual(pushSearchHistory(['a', 'b'], 'a'), ['a', 'b']);
-assert.equal(normalizeSettings({ themeMode: 'oled' }).themeMode, 'oled');
+assert.equal(normalizeSettings({ themeMode: 'oled', bufferSec: 8 }).bufferSec, 8);
+assert.equal(formatSpeedText(1536), '1.5 MB/s');
+assert.equal(formatSpeedText(420), '420 KB/s');
 const L = layoutStyles(buildLayout(960, 266));
 assert.equal(L.num.width, 960);
 assert.equal(L.num.height, 266);
+
+// 6. QuickJS Browser JS Sandbox
+assert.equal(polyfillAtob(polyfillBtoa('https://cdn.test/a.m3u8')), 'https://cdn.test/a.m3u8');
+const sb1 = await executeHtmlInSandbox(
+  '<meta id="k1" content="aHR0cHM6Ly9jZG4udGVzdC9wbGF5Lm0zdTg="><script>var k = document.getElementById("k1").getAttribute("content"); new DPlayer({ video: { url: atob(k) } });</script>',
+  'https://play.test/ep/1'
+);
+assert.equal(sb1.ok, true);
+assert.equal(sb1.url, 'https://cdn.test/play.m3u8');
+
+const sb2 = await executeHtmlInSandbox(
+  '<script>var h = new Hls(); h.loadSource("https://edge.test/live/" + ["1080p", "index.m3u8"].join("/"));</script>',
+  'https://play.test/ep/2'
+);
+assert.equal(sb2.ok, true);
+assert.equal(sb2.url, 'https://edge.test/live/1080p/index.m3u8');
+
+const sb3 = await executeHtmlInSandbox(
+  '<script>document.write("<iframe src=\\"https://iframe.test/embed?id=9\\"></iframe>");</script>',
+  'https://play.test/ep/3'
+);
+assert.equal(sb3.iframes[0], 'https://iframe.test/embed?id=9');
 
 console.log('ALL KAZUMILITE TESTS PASSED');

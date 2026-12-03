@@ -1049,3 +1049,92 @@
 .aq-l-49 { width: 10.2083vw; }
 .aq-l-50 { width: 10.4167vw; }
 .qr-dark { background-color: #000000; }
+
+/* ---------- 首次使用 / 手动检测可用流弹窗 ---------- */
+.kz-modal-mask {
+  position: fixed;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: 100vh;
+  flex-direction: column;
+  background-color: rgba(0, 0, 0, 0.72);
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-modal-card {
+  width: 62vw;
+  max-height: 82vh;
+  padding-left: 2.2vw;
+  padding-right: 2.2vw;
+  padding-top: 3.6vh;
+  padding-bottom: 3.2vh;
+  border-radius: 1.6vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  flex-direction: column;
+}
+
+.kz-modal-title {
+  font-size: 1.875vw;
+  line-height: 2.4vw;
+  font-weight: 700;
+}
+
+.kz-modal-sub {
+  margin-top: 1.4vh;
+  font-size: 1.25vw;
+  line-height: 1.75vw;
+}
+
+.kz-modal-list {
+  margin-top: 2.2vh;
+  height: 36vh;
+  flex-direction: column;
+}
+
+.kz-modal-row {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 1.4vh;
+  padding-bottom: 1.4vh;
+  border-bottom-width: 1px; /* px-keep: hairline */
+  border-bottom-style: solid;
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.kz-modal-name {
+  font-size: 1.35vw;
+  line-height: 1.8vw;
+  font-weight: 600;
+}
+
+.kz-modal-stat {
+  font-size: 1.2vw;
+  line-height: 1.65vw;
+}
+
+.kz-modal-actions {
+  margin-top: 2.6vh;
+  flex-direction: row;
+  justify-content: flex-end;
+}
+
+.kz-modal-btn {
+  height: 10.5vh;
+  padding-left: 2.4vw;
+  padding-right: 2.4vw;
+  border-radius: 1.4vw;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-modal-btn-t {
+  font-size: 1.35vw;
+  line-height: 1.8vw;
+  font-weight: 600;
+}

@@ -122,6 +122,22 @@ static int is_http(const char *s) {
     return s && (strncmp(s, "http://", 7) == 0 || strncmp(s, "https://", 8) == 0);
 }
 
+static int is_hls_url(const char *s) {
+    const char *p;
+    if (!s) return 0;
+    for (p = s; *p; p++) {
+        if ((p[0] == '.' ) &&
+            (p[1] == 'm' || p[1] == 'M') &&
+            (p[2] == '3') &&
+            (p[3] == 'u' || p[3] == 'U') &&
+            (p[4] == '8') &&
+            (p[5] == '\0' || p[5] == '?' || p[5] == '#')) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void ensure_dir(void) {
     struct stat st;
     if (stat(PB2_SRC_DIR, &st) == 0 && S_ISDIR(st.st_mode)) return;
@@ -422,7 +438,9 @@ static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input
      * （注意：音频路 0 基正常？不——音频路同样带 -copyts，原始 pts 同量级，
      * 同样受此影响。统一按 durationMs+5s 修。）
      */
-    if (durationMs > 0 && baseMs < durationMs) {
+    int is_hls = is_hls_url(input);
+
+    if (map_mode == MAP_DUAL_IN && durationMs > 0 && baseMs < durationMs) {
         long long remain = durationMs + 5000; /* 原始时间轴截断点 + 5s 余量 */
         snprintf(tlimit, sizeof(tlimit), "%lld.%03lld", remain / 1000, remain % 1000);
         have_t = 1;
@@ -441,7 +459,10 @@ static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input
     argv[i++] = (char *)PB2_FFMPEG;
     argv[i++] = (char *)"-hide_banner";
     argv[i++] = (char *)"-loglevel";
-    argv[i++] = (char *)"error";
+    argv[i++] = (char *)(durationMs <= 0 ? "info" : "error");
+    if (durationMs <= 0) {
+        argv[i++] = (char *)"-nostats";
+    }
     argv[i++] = (char *)"-nostdin";
     if (use_ua) {
         argv[i++] = (char *)"-user_agent";
@@ -451,22 +472,22 @@ static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input
         argv[i++] = (char *)"-headers";
         argv[i++] = hdrbuf;
     }
-    argv[i++] = (char *)"-ss";
-    argv[i++] = ss;
-    /*
-     * 【音频/视频中途断流】B 站的点播音视频来自**两台不同的 CDN 主机**
-     * （实测 2026-11-04：视频 upos-sz-mirrorbd.bilivideo.com、音频
-     * upos-sz-estgcos.bilivideo.com），任意一路的 TCP 连接在中途没了后续
-     * 数据，ffmpeg 默认**不报错也不重连** —— 现场日志里 err-*.fifo 是 0 字节，
-     * 而 gst 侧的 abytes 冻结 45 秒、画面照常，用户听到「播到一半声音没了」。
-     *
-     * 这些都是 per-input 的 HTTP 选项，两路都必须写一遍（同 -ss/-headers）。
-     *   -reconnect          断开后自动重连
-     *   -reconnect_streamed 作用于不可 seek 的流（m4s 就是流式）
-     *   -reconnect_delay_max 退避上限；给 5s，太大会让用户干等
-     *   -reconnect_at_eof 0 点播源正常结束时**不能**重连，否则会从头重播
-     */
-    add_reconnect_args(argv, &i);
+    if (is_hls) {
+        argv[i++] = (char *)"-probesize";
+        argv[i++] = (char *)"262144";
+        argv[i++] = (char *)"-analyzeduration";
+        argv[i++] = (char *)"500000";
+        if (baseMs > 0) {
+            argv[i++] = (char *)"-noaccurate_seek";
+        }
+    }
+    if (baseMs > 0) {
+        argv[i++] = (char *)"-ss";
+        argv[i++] = ss;
+    }
+    if (!is_hls) {
+        add_reconnect_args(argv, &i);
+    }
     argv[i++] = (char *)"-i";
     argv[i++] = (char *)input;
 
@@ -533,27 +554,20 @@ static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input
         argv[i++] = (char *)"0:a?";
     }
 
-    argv[i++] = (char *)"-c";
-    argv[i++] = (char *)"copy";
-    /*
-     * 【A/V 同步修复（问题 1，goal-b29d60aa）】必须 -copyts：
-     *
-     * 旧行为（无 -copyts）：双路 ffmpeg 各自把输出 PTS 重基到 0 ——
-     *   视频 -ss T -c copy 实际从关键帧 K（≤ T）开始输出，内容 K 的 PTS=0；
-     *   音频 -ss T 精确从 T 开始输出，内容 T 的 PTS 也=0。
-     * 两路都在 GStreamer 时钟 0 起播 → 视频显示内容 K、音频播内容 T，
-     * 内容差 T-K（B 站 m4s 关键帧间隔常见 1~2s）→ 用户听到「音频快 1~2 秒」。
-     *
-     * -copyts 保留原始（相对分片起点的）PTS：视频首帧 PTS≈K、音频首帧 PTS≈T。
-     * matroskademux 下基准时钟取全管线最小 PTS=K → 视频时钟 0 渲染内容 K；
-     * 音频缓冲 PTS=T 要等到时钟 T-K 才播 —— 时钟 T-K 时视频恰好显示内容 K+(T-K)=T。
-     * 内容逐帧对齐，起播时音频侧会静默等 T-K（kmssink 先 preroll，符合预期）。
-     *
-     * 注意：-copyts 时 -avoid_negative_ts make_zero 会与之冲突（copyts 语义
-     * 就是保留原始 ts 不做移位），所以删掉 make_zero。实测分片 PTS 从 0 附近
-     * 开始，不会出现大数值 PTS 溢出问题。
-     */
-    argv[i++] = (char *)"-copyts";
+    if (is_hls) {
+        argv[i++] = (char *)"-c:v";
+        argv[i++] = (char *)"copy";
+        argv[i++] = (char *)"-c:a";
+        argv[i++] = (char *)"aac";
+        argv[i++] = (char *)"-b:a";
+        argv[i++] = (char *)"128k";
+    } else {
+        argv[i++] = (char *)"-c";
+        argv[i++] = (char *)"copy";
+    }
+    if (map_mode == MAP_DUAL_IN) {
+        argv[i++] = (char *)"-copyts";
+    }
     argv[i++] = (char *)"-fflags";
     argv[i++] = (char *)"+genpts";
     if (have_t) {
@@ -640,6 +654,37 @@ static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input
              (map_mode == MAP_DUAL_IN && input2) ? " in2=" : "",
              (map_mode == MAP_DUAL_IN && input2) ? input2 : "");
     return pid;
+}
+
+long long pb2_src_probe_duration_ms(const pb2_src_t *s) {
+    char errfile[PB2_SRC_FIFO_MAX + 32];
+    char buf[4096];
+    const char *base;
+    const char *p;
+    FILE *fp;
+    size_t n;
+    int hh = 0, mm = 0, ss = 0, cc = 0;
+
+    if (!s || !s->is_http || !s->fifo[0]) return 0;
+    base = strrchr(s->fifo, '/');
+    snprintf(errfile, sizeof(errfile), "%s/err-%s", PB2_SRC_DIR, base ? base + 1 : s->fifo);
+    fp = fopen(errfile, "r");
+    if (!fp) return 0;
+    n = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    if (n == 0) return 0;
+    buf[n] = '\0';
+    p = strstr(buf, "Duration: ");
+    if (!p) return 0;
+    p += 10;
+    if (strncmp(p, "N/A", 3) == 0) return 0;
+    if (sscanf(p, "%d:%d:%d.%d", &hh, &mm, &ss, &cc) >= 3) {
+        long long ms = ((long long)hh * 3600LL + (long long)mm * 60LL + (long long)ss) * 1000LL;
+        if (cc > 0 && cc < 100) ms += (long long)cc * 10LL;
+        else if (cc >= 100 && cc < 1000) ms += (long long)cc;
+        return ms > 0 ? ms : 0;
+    }
+    return 0;
 }
 
 int pb2_src_open(pb2_src_t *s, const char *input, const char *input2, const char *ua,

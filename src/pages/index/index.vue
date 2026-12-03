@@ -218,13 +218,13 @@
                   <text class="kz-row-val-t" :style="theme.s.btnTonalText" @click="onCycleThemeMode">{{ theme.modeLabel }}</text>
                 </div>
               </div>
-              <div class="kz-row-card" :style="theme.s.card" @click="onCycleDmMode">
-                <div class="kz-row-main" @click="onCycleDmMode">
-                  <text class="kz-row-title" :style="theme.s.text" @click="onCycleDmMode">默认弹幕区域</text>
-                  <text class="kz-row-sub" :style="theme.s.textDim" @click="onCycleDmMode">支持 DanDanPlay 弹幕烧帧</text>
+              <div class="kz-row-card" :style="theme.s.card" @click="onProbeRulesAvailability">
+                <div class="kz-row-main" @click="onProbeRulesAvailability">
+                  <text class="kz-row-title" :style="theme.s.text" @click="onProbeRulesAvailability">检测可用流</text>
+                  <text class="kz-row-sub" :style="theme.s.textDim" @click="onProbeRulesAvailability">{{ ruleProbeNote || '检测各流可用性、连接延迟与连接速率并排序' }}</text>
                 </div>
-                <div class="kz-row-val" :style="theme.s.btnTonal" @click="onCycleDmMode">
-                  <text class="kz-row-val-t" :style="theme.s.btnTonalText" @click="onCycleDmMode">{{ dmModeLabel }}</text>
+                <div class="kz-row-val" :style="theme.s.btnPrimary" @click="onProbeRulesAvailability">
+                  <text class="kz-row-val-t" :style="theme.s.btnPrimaryText" @click="onProbeRulesAvailability">{{ ruleProbing ? '检测中…' : '检测' }}</text>
                 </div>
               </div>
               <div class="kz-row-card" :style="theme.s.card" @click="onToggleAutoNext">
@@ -245,9 +245,27 @@
                   <text class="kz-row-val-t" :style="theme.s.btnTonalText" @click="onCycleBangumiAccel">{{ settings.bangumiAccel === 'direct' ? '直连' : '镜像' }}</text>
                 </div>
               </div>
+              <div class="kz-row-card" :style="theme.s.card" @click="onCycleBufferSec">
+                <div class="kz-row-main" @click="onCycleBufferSec">
+                  <text class="kz-row-title" :style="theme.s.text" @click="onCycleBufferSec">视频缓冲时长</text>
+                  <text class="kz-row-sub" :style="theme.s.textDim" @click="onCycleBufferSec">增大缓冲可减少弱网卡顿，下次播放生效</text>
+                </div>
+                <div class="kz-row-val" :style="settings.bufferSec > 0 ? theme.s.btnTonal : theme.s.btnMuted" @click="onCycleBufferSec">
+                  <text class="kz-row-val-t" :style="settings.bufferSec > 0 ? theme.s.btnTonalText : theme.s.textDim" @click="onCycleBufferSec">{{ bufferSecLabel }}</text>
+                </div>
+              </div>
             </div>
 
             <div v-if="mineSub === 'rules'" class="kz-list-wrap">
+              <div class="kz-row-card" :style="theme.s.card" @click="onProbeRulesAvailability">
+                <div class="kz-row-main" @click="onProbeRulesAvailability">
+                  <text class="kz-row-title" :style="theme.s.text" @click="onProbeRulesAvailability">检测可用播放源</text>
+                  <text class="kz-row-sub" :style="theme.s.textDim" @click="onProbeRulesAvailability">{{ ruleProbeNote || '自动检测并关闭当前无法直连解析的源' }}</text>
+                </div>
+                <div class="kz-row-val" :style="theme.s.btnTonal" @click="onProbeRulesAvailability">
+                  <text class="kz-row-val-t" :style="theme.s.btnTonalText" @click="onProbeRulesAvailability">{{ ruleProbing ? '检测中…' : '检测' }}</text>
+                </div>
+              </div>
               <div class="kz-row-card" :style="theme.s.card" @click="onSyncRuleShop">
                 <div class="kz-row-main" @click="onSyncRuleShop">
                   <text class="kz-row-title" :style="theme.s.text" @click="onSyncRuleShop">同步在线规则仓库</text>
@@ -260,7 +278,7 @@
               <div v-for="r in rules" :key="r.name" class="kz-row-card" :style="theme.s.card" @click="onToggleRuleEnabled(r.name)">
                 <div class="kz-row-main" @click="onToggleRuleEnabled(r.name)">
                   <text class="kz-row-title" :style="theme.s.text" @click="onToggleRuleEnabled(r.name)">{{ r.name }}</text>
-                  <text class="kz-row-sub" :style="theme.s.textDim" @click="onToggleRuleEnabled(r.name)">v{{ r.version }} · {{ r.baseURL }}</text>
+                  <text class="kz-row-sub" :style="theme.s.textDim" @click="onToggleRuleEnabled(r.name)">v{{ r.version }}{{ r.probeReason ? ' · ' + r.probeReason : '' }} · {{ r.baseURL }}</text>
                 </div>
                 <div class="kz-row-val" :style="r.enabled !== false ? theme.s.btnTonal : theme.s.btnMuted" @click="onToggleRuleEnabled(r.name)">
                   <text class="kz-row-val-t" :style="r.enabled !== false ? theme.s.btnTonalText : theme.s.textDim" @click="onToggleRuleEnabled(r.name)">{{ r.enabled !== false ? '启用' : '停用' }}</text>
@@ -324,15 +342,18 @@
                 :style="detSrcIdx === sIdx ? theme.s.chipOn : theme.s.chip"
                 @click="onPickDetSource(sIdx)"
               >
-                <text class="kz-chip-t" :style="detSrcIdx === sIdx ? theme.s.chipTextOn : theme.s.chipText" @click="onPickDetSource(sIdx)">{{ src.label }}</text>
+                <text class="kz-chip-t" :style="detSrcIdx === sIdx ? theme.s.chipTextOn : theme.s.chipText" @click="onPickDetSource(sIdx)">{{ src.speedText ? (src.label + ' ' + src.speedText) : src.label }}</text>
               </div>
               <div v-if="detRoads.length > 1" class="kz-chip-row">
                 <div v-for="(rd, rIdx) in detRoads" :key="rd.name" class="kz-chip" :style="detRoadIdx === rIdx ? theme.s.chipOn : theme.s.chip" @click="onPickDetRoad(rIdx)">
-                  <text class="kz-chip-t" :style="detRoadIdx === rIdx ? theme.s.chipTextOn : theme.s.chipText" @click="onPickDetRoad(rIdx)">{{ rd.name }}</text>
+                  <text class="kz-chip-t" :style="detRoadIdx === rIdx ? theme.s.chipTextOn : theme.s.chipText" @click="onPickDetRoad(rIdx)">{{ rd.speedText ? (rd.name + ' ' + rd.speedText) : rd.name }}</text>
                 </div>
               </div>
             </div>
           </scroller>
+          <div class="kz-top-act" :style="theme.s.btnTonal" @click="onSpeedTestSources">
+            <text class="kz-top-act-t" :style="theme.s.btnTonalText" @click="onSpeedTestSources">{{ detSpeedTesting ? '测速中…' : '测速' }}</text>
+          </div>
           <div class="kz-top-act" :style="theme.s.btnMuted" @click="onMatchAllRules(true)">
             <text class="kz-top-act-t" :style="theme.s.text" @click="onMatchAllRules(true)">{{ detMatching ? '匹配中…' : '重搜源' }}</text>
           </div>
@@ -415,9 +436,6 @@
         </div>
 
         <div class="kz-pbtns" :style="L.playBtns">
-          <div class="kz-pact-btn" :style="dmMode !== 'off' ? theme.s.btnTonal : theme.s.btnMuted" @click="onCyclePlayDmMode">
-            <text class="kz-pact-t" :style="dmMode !== 'off' ? theme.s.btnTonalText : theme.s.textDim" @click="onCyclePlayDmMode">{{ dmModeLabel }}</text>
-          </div>
           <div class="kz-pact-btn" :style="detCollectType ? theme.s.btnTonal : theme.s.btnMuted" @click="onCycleCollect">
             <text class="kz-pact-t" :style="detCollectType ? theme.s.btnTonalText : theme.s.text" @click="onCycleCollect">{{ detCollectType ? '已追番' : '追番' }}</text>
           </div>
@@ -429,7 +447,7 @@
 
       <!-- 中列：透明视频洞（KMS overlay Esmart1-win0） -->
       <div class="kz-pmid" :style="L.playMid">
-        <div v-if="play.state === 'playing' || play.state === 'paused'" class="kz-hole" :style="L.video" @click="onTogglePlayPause"></div>
+        <div v-if="(play.state === 'playing' || play.state === 'paused') && !playWaitingFrame" class="kz-hole" :style="L.video" @click="onTogglePlayPause"></div>
         <div v-else class="kz-play-idle" :style="L.video">
           <div class="kz-pl-load">
             <div class="kz-pl-bar-bg">
@@ -463,23 +481,48 @@
               </div>
             </div>
             <div v-if="playRightTab === 'sources'" class="kz-rpad">
+              <div class="kz-r-src-card" :style="theme.s.btnTonal" @click="onSpeedTestSources">
+                <text class="kz-r-src-t" :style="theme.s.btnTonalText" @click="onSpeedTestSources">{{ detSpeedTesting ? '正在测速排序…' : '测速并按速度排序' }}</text>
+                <text class="kz-r-src-sub" :style="theme.s.textDim" @click="onSpeedTestSources">测试各源与线路下载速度（从高到低）</text>
+              </div>
               <div v-if="detRoads.length > 1" class="kz-r-ep-grid">
                 <div v-for="(rd, rIdx) in detRoads" :key="rd.name + '_' + rIdx" class="kz-r-ep" :style="detRoadIdx === rIdx ? theme.s.chipOn : theme.s.card" @click="onSwitchRoadInPlay(rIdx)">
-                  <text class="kz-r-ep-t" :style="detRoadIdx === rIdx ? theme.s.chipTextOn : theme.s.text" @click="onSwitchRoadInPlay(rIdx)">{{ rd.name }}</text>
+                  <text class="kz-r-ep-t" :style="detRoadIdx === rIdx ? theme.s.chipTextOn : theme.s.text" @click="onSwitchRoadInPlay(rIdx)">{{ rd.speedText ? (rd.name + ' ' + rd.speedText) : rd.name }}</text>
                 </div>
               </div>
               <div v-for="(src, sIdx) in detSources" :key="src.key" class="kz-r-src-card" :style="detSrcIdx === sIdx ? theme.s.chipOn : theme.s.card" @click="onSwitchSourceInPlay(sIdx)">
-                <text class="kz-r-src-t" :style="detSrcIdx === sIdx ? theme.s.chipTextOn : theme.s.text" @click="onSwitchSourceInPlay(sIdx)">{{ src.label }}</text>
-                <text class="kz-r-src-sub" :style="theme.s.textDim" @click="onSwitchSourceInPlay(sIdx)">{{ src.roads ? src.roads.length + ' 条线路' : '点击解析' }}</text>
+                <text class="kz-r-src-t" :style="detSrcIdx === sIdx ? theme.s.chipTextOn : theme.s.text" @click="onSwitchSourceInPlay(sIdx)">{{ src.speedText ? (src.label + ' · ' + src.speedText) : src.label }}</text>
+                <text class="kz-r-src-sub" :style="theme.s.textDim" @click="onSwitchSourceInPlay(sIdx)">{{ src.roads ? src.roads.length + ' 条线路' : '点击解析' }}{{ src.latencyMs ? (' · ' + src.latencyMs + 'ms') : '' }}</text>
               </div>
             </div>
             <div v-if="playRightTab === 'info'" class="kz-rpad">
               <text class="kz-r-src-t" :style="theme.s.text">{{ playTitle }}</text>
-              <text class="kz-r-src-sub" :style="theme.s.textDim">弹幕条数：{{ dmList.length }}</text>
               <text class="kz-r-src-sub" :style="theme.s.textDim">状态：{{ play.state }} · {{ playStatusText }}</text>
               <text class="kz-r-src-sub" :style="theme.s.textDim">源：{{ playRuleName }}</text>
             </div>
           </scroller>
+        </div>
+      </div>
+    </div>
+
+    <!-- 首次使用 / 手动检测可用流弹窗 -->
+    <div v-if="showProbeModal" class="kz-modal-mask" :style="L.page">
+      <div class="kz-modal-card" :style="theme.s.card">
+        <text class="kz-modal-title" :style="theme.s.text">{{ probeModalTitle }}</text>
+        <text class="kz-modal-sub" :style="theme.s.textDim">{{ probeModalProgress || ruleProbeNote || '正在检测各流可用性、连接延迟与连接速率…' }}</text>
+        <scroller v-if="probeModalItems.length" class="kz-modal-list">
+          <div v-for="it in probeModalItems" :key="it.name" class="kz-modal-row">
+            <text class="kz-modal-name" :style="it.enabled ? theme.s.text : theme.s.textDim">{{ it.name }}</text>
+            <text class="kz-modal-stat" :style="it.enabled ? theme.s.btnTonalText : theme.s.textDim">{{ it.probeReason || (it.enabled ? '可用' : '不可用') }}</text>
+          </div>
+        </scroller>
+        <div class="kz-modal-actions">
+          <div v-if="!ruleProbing" class="kz-modal-btn" :style="theme.s.btnPrimary" @click="onCloseProbeModal">
+            <text class="kz-modal-btn-t" :style="theme.s.btnPrimaryText" @click="onCloseProbeModal">确定</text>
+          </div>
+          <div v-else class="kz-modal-btn" :style="theme.s.btnMuted" @click="onCloseProbeModal">
+            <text class="kz-modal-btn-t" :style="theme.s.textDim" @click="onCloseProbeModal">后台检测</text>
+          </div>
         </div>
       </div>
     </div>
@@ -502,8 +545,9 @@ import { encodeQr, rowRuns } from '../../services/qrcode.js';
 import { APP_VERSION, REPO_URL, checkUpdate, installLocalAmr } from '../../services/updater.js';
 import {
   openSession, pause, resume, seek, stop, release, status, recover,
-  setVideoRect, dmFeed, dmMode, dmClear
+  setVideoRect, loadPlayerImpl
 } from '../../services/player.js';
+import { KEYS, getString, setString } from '../../services/storage.js';
 import {
   THEME_COLORS, THEME_MODES, buildTheme
 } from '../../services/kazumi/theme.js';
@@ -513,14 +557,11 @@ import {
 } from '../../services/kazumi/bangumi.js';
 import {
   loadRules, saveRules, fetchRuleShopIndex, fetchRuleJson,
-  searchByRule, fetchChaptersByRule, resolveEpisodeStream
+  searchByRule, fetchChaptersByRule, resolveEpisodeStream,
+  probeAllRulesAvailability, measureStreamSpeed, sortRulesByPerformance
 } from '../../services/kazumi/rules.js';
 import {
-  DM_MODES, DM_MODE_LABELS, DM_SIZE_PX,
-  buildFeedText, fetchDanmakuFromUrl, dmModeToInt
-} from '../../services/kazumi/danmaku.js';
-import {
-  COLLECT_TYPES, DEFAULT_SETTINGS,
+  COLLECT_TYPES, DEFAULT_SETTINGS, BUFFER_SEC_OPTIONS,
   loadSettings, saveSettings,
   loadCollects, saveCollects, upsertCollect,
   loadHistory, saveHistory, pushHistory,
@@ -584,6 +625,12 @@ export default {
       rules: [],
       ruleSyncing: false,
       ruleSyncNote: '',
+      ruleProbing: false,
+      ruleProbeNote: '',
+      showProbeModal: false,
+      probeModalTitle: '首次使用，检测可用流',
+      probeModalProgress: '',
+      probeModalItems: [],
       updStatusText: '',
       aboutQrRows: [],
       detAnime: {},
@@ -593,17 +640,17 @@ export default {
       detSrcIdx: 0,
       detRoadIdx: 0,
       detMatching: false,
+      detSpeedTesting: false,
       detStateText: '',
       playRightTab: 'eps',
       playEpIdx: 0,
       playEpName: '',
       playRuleName: '',
       playStatusText: '准备播放…',
-      play: { state: 'idle', positionMs: 0, durationMs: 0, videoWidth: 1280, videoHeight: 720 },
+      playWaitingFrame: false,
+      play: { state: 'idle', positionMs: 0, durationMs: 0, frames: 0, videoWidth: 1280, videoHeight: 720 },
       seekBarMax: 1000,
-      seekingVal: -1,
-      dmList: [],
-      dmSentIdx: 0
+      seekingVal: -1
     };
   },
   computed: {
@@ -645,11 +692,9 @@ export default {
         posText: (h.positionMs > 0 ? fmtClock(h.positionMs) : '刚开始') + (h.at ? ' · ' + formatTimeAgo(h.at) : '')
       }));
     },
-    dmMode() {
-      return this.settings.dmMode || 'quarter';
-    },
-    dmModeLabel() {
-      return DM_MODE_LABELS[this.dmMode] || '弹幕 1/4';
+    bufferSecLabel() {
+      const s = Number(this.settings.bufferSec) || 0;
+      return s > 0 ? (s + ' 秒') : '关闭';
     },
     detCollectType() {
       const id = Number(this.detAnime && this.detAnime.id);
@@ -698,6 +743,7 @@ export default {
     this.initApp();
   },
   beforeDestroy() {
+    this._playGen = (this._playGen || 0) + 1;
     this.teardownPlay(true);
     if (typeof globalThis !== 'undefined') globalThis.__kazumiOnHide = null;
   },
@@ -723,13 +769,25 @@ export default {
       this.collects = await loadCollects();
       this.historyRaw = await loadHistory();
       this.searchHistory = await loadSearchHistory();
-      this.rules = await loadRules();
+      this.rules = sortRulesByPerformance(await loadRules());
+      loadPlayerImpl();
       const qr = encodeQr(REPO_URL);
       if (qr && qr.grid) this.aboutQrRows = rowRuns(qr.grid);
       this.loadCalendar();
+      const probed = await getString(KEYS.ruleProbeDone, '');
+      if (!probed) {
+        this.probeModalTitle = '首次使用，检测可用流';
+        this.probeModalProgress = '正在检测各流可用性、连接延迟与连接速率…';
+        this.probeModalItems = [];
+        this.showProbeModal = true;
+        setTimeout(() => this.runRuleAvailabilityCheck(false), 250);
+      }
     },
     onAppHide() {
-      if (this.mode === 'play') this.teardownPlay(true);
+      if (this.mode === 'play') {
+        this._playGen = (this._playGen || 0) + 1;
+        this.teardownPlay(false);
+      }
     },
     onSwitchTab(id) {
       this.tab = id;
@@ -867,20 +925,64 @@ export default {
       const next = THEME_MODES[(idx + 1) % THEME_MODES.length];
       this.saveAndApplySettings({ themeMode: next.id });
     },
-    onCycleDmMode() {
-      const idx = DM_MODES.indexOf(this.settings.dmMode);
-      const next = DM_MODES[(idx + 1) % DM_MODES.length];
-      this.saveAndApplySettings({ dmMode: next });
-    },
     onToggleAutoNext() {
       this.saveAndApplySettings({ autoNextEp: !this.settings.autoNextEp });
     },
     onCycleBangumiAccel() {
       this.saveAndApplySettings({ bangumiAccel: this.settings.bangumiAccel === 'direct' ? 'mirror' : 'direct' });
     },
+    onCycleBufferSec() {
+      const cur = Number(this.settings.bufferSec) || 0;
+      const idx = BUFFER_SEC_OPTIONS.indexOf(cur);
+      const next = BUFFER_SEC_OPTIONS[(idx + 1) % BUFFER_SEC_OPTIONS.length];
+      this.saveAndApplySettings({ bufferSec: next });
+    },
     onToggleRuleEnabled(name) {
       this.rules = this.rules.map((r) => (r.name === name ? Object.assign({}, r, { enabled: r.enabled === false }) : r));
       saveRules(this.rules);
+    },
+    onCloseProbeModal() {
+      this.showProbeModal = false;
+    },
+    onProbeRulesAvailability() {
+      this.probeModalTitle = '检测可用流';
+      this.probeModalProgress = '正在检测各流可用性、连接延迟与连接速率…';
+      this.probeModalItems = [];
+      this.showProbeModal = true;
+      this.runRuleAvailabilityCheck(true);
+    },
+    async runRuleAvailabilityCheck(manual) {
+      if (this.ruleProbing || !this.rules.length) return;
+      this.ruleProbing = true;
+      this.probeModalTitle = manual ? '检测可用流' : '首次使用，检测可用流';
+      this.probeModalProgress = '正在检测 0/' + this.rules.length + '（可用性 / 延迟 / 速率）…';
+      this.probeModalItems = [];
+      this.ruleProbeNote = this.probeModalProgress;
+      try {
+        const res = await probeAllRulesAvailability(this.rules, {
+          keyword: '葬送的芙莉莲',
+          onProgress: (done, total, rule) => {
+            this.probeModalProgress = '正在检测 ' + done + '/' + total + '：' + (rule ? rule.name : '') + '…';
+            this.ruleProbeNote = this.probeModalProgress;
+            if (rule) {
+              this.probeModalItems = sortRulesByPerformance(this.probeModalItems.concat([rule]));
+            }
+          }
+        });
+        if (res && Array.isArray(res.rules)) {
+          this.rules = res.rules;
+          this.probeModalItems = res.rules.slice();
+          await saveRules(this.rules);
+          await setString(KEYS.ruleProbeDone, '1');
+          const summary = '检测完成：' + res.availableCount + '/' + res.totalCount + ' 个流可用，已按速率与延迟排序';
+          this.probeModalProgress = summary;
+          this.ruleProbeNote = summary;
+        }
+      } catch (e) {
+        this.probeModalProgress = '可用流检测失败，请稍后重试';
+        this.ruleProbeNote = '可用性检测失败';
+      }
+      this.ruleProbing = false;
     },
     async onSyncRuleShop() {
       if (this.ruleSyncing) return;
@@ -1038,7 +1140,10 @@ export default {
             label: rule.name,
             rule: rule,
             src: best.src,
-            roads: null
+            roads: null,
+            speedKBps: rule.speedKBps || 0,
+            latencyMs: rule.latencyMs || 0,
+            speedText: rule.speedText || ''
           });
           if (!firstLoaded) {
             firstLoaded = true;
@@ -1047,9 +1152,83 @@ export default {
         }
       }));
       this.detMatching = false;
-      if (!this.detSources.length) {
+      if (this.detSources.length > 0) {
+        this.detSources.sort((a, b) => {
+          const ds = (b.speedKBps || 0) - (a.speedKBps || 0);
+          if (ds !== 0) return ds;
+          const al = a.latencyMs > 0 ? a.latencyMs : 999999;
+          const bl = b.latencyMs > 0 ? b.latencyMs : 999999;
+          return al - bl;
+        });
+        // 优先展示记录的连接速率最快、延迟最低的流
+        this.detSrcIdx = 0;
+        this.detRoadIdx = 0;
+        this.ensureSourceChapters(0, false);
+      } else {
         this.detStateText = '未匹配到可用播放源，可尝试在搜索页手动搜规则源';
       }
+    },
+    async onSpeedTestSources() {
+      if (this.detSpeedTesting || !this.detSources.length) return;
+      this.detSpeedTesting = true;
+      const curSrcKey = this.detSources[this.detSrcIdx] && this.detSources[this.detSrcIdx].key;
+      const curRoadName = this.detRoads[this.detRoadIdx] && this.detRoads[this.detRoadIdx].name;
+      const epIdx = Math.max(0, this.playEpIdx || 0);
+      try {
+        await Promise.all(this.detSources.map(async (src) => {
+          if (!Array.isArray(src.roads)) {
+            const r = await fetchChaptersByRule(src.rule, src.src);
+            src.roads = (r && r.ok && Array.isArray(r.roads)) ? r.roads : [];
+          }
+          let bestSpeed = 0;
+          let bestLat = 0;
+          let bestText = '';
+          const roads = src.roads || [];
+          const maxR = Math.min(3, roads.length);
+          for (let ri = 0; ri < maxR; ri++) {
+            const rd = roads[ri];
+            const eps = (rd && rd.episodes) || [];
+            const ep = eps[Math.min(epIdx, Math.max(0, eps.length - 1))];
+            if (!ep || !ep.url) continue;
+            const st = await resolveEpisodeStream(src.rule, ep.url);
+            if (!st || !st.ok || !st.url) {
+              rd.speedKBps = 0;
+              rd.speedText = '不可用';
+              continue;
+            }
+            const spd = await measureStreamSpeed(st.url, {
+              'User-Agent': st.userAgent || '',
+              Referer: st.referer || ''
+            });
+            rd.speedKBps = (spd && spd.speedKBps) || 0;
+            rd.latencyMs = (spd && spd.latencyMs) || 0;
+            rd.speedText = (spd && spd.speedText) || '超时';
+            if (rd.speedKBps > bestSpeed) {
+              bestSpeed = rd.speedKBps;
+              bestLat = rd.latencyMs;
+              bestText = rd.speedText;
+            }
+          }
+          if (roads.length > 1) {
+            roads.sort((a, b) => (b.speedKBps || 0) - (a.speedKBps || 0));
+          }
+          src.speedKBps = bestSpeed;
+          src.latencyMs = bestLat;
+          src.speedText = bestText || '超时';
+        }));
+        this.detSources = this.detSources.slice().sort((a, b) => (b.speedKBps || 0) - (a.speedKBps || 0));
+        const newSrcIdx = this.detSources.findIndex((x) => x.key === curSrcKey);
+        this.detSrcIdx = newSrcIdx >= 0 ? newSrcIdx : 0;
+        this.syncDetLists();
+        if (curRoadName && this.detRoads.length) {
+          const newRoadIdx = this.detRoads.findIndex((x) => x.name === curRoadName);
+          if (newRoadIdx >= 0) {
+            this.detRoadIdx = newRoadIdx;
+            this.syncDetLists();
+          }
+        }
+      } catch (e) { /* 忽略 */ }
+      this.detSpeedTesting = false;
     },
     async ensureSourceChapters(sIdx, autoFallback) {
       const src = this.detSources[sIdx];
@@ -1095,17 +1274,23 @@ export default {
       const ep = this.detEpisodes[eIdx];
       const src = this.detCurrentSource;
       if (!ep || !src) return;
+      const myGen = (this._playGen || 0) + 1;
+      this._playGen = myGen;
       await this.teardownPlay(false);
+      if (this._playGen !== myGen) return;
       this.mode = 'play';
       this.playEpIdx = eIdx;
       this.playEpName = ep.name || ('第' + (eIdx + 1) + '集');
       this.playRuleName = src.rule.name;
       this.playStatusText = '正在解析视频流…';
-      this.play = { state: 'loading', positionMs: startMs || 0, durationMs: 0, videoWidth: 1280, videoHeight: 720 };
+      this.playWaitingFrame = true;
+      this._seekIssuedAt = 0;
+      this._seekFramesBefore = 0;
+      this.play = { state: 'loading', positionMs: startMs || 0, durationMs: 0, frames: 0, videoWidth: 1280, videoHeight: 720 };
       keepScreenOn();
 
       let res = await resolveEpisodeStream(src.rule, ep.url);
-      if (this.mode !== 'play') return;
+      if (this._playGen !== myGen || this.mode !== 'play') return;
       if ((!res || !res.ok || !res.url) && this.detRoads.length > 1) {
         for (let rIdx = 0; rIdx < this.detRoads.length; rIdx++) {
           if (rIdx === this.detRoadIdx) continue;
@@ -1113,7 +1298,7 @@ export default {
           if (!altEp || !altEp.url) continue;
           this.playStatusText = '尝试切换线路 ' + (rIdx + 1) + '…';
           const altRes = await resolveEpisodeStream(src.rule, altEp.url);
-          if (this.mode !== 'play') return;
+          if (this._playGen !== myGen || this.mode !== 'play') return;
           if (altRes && altRes.ok && altRes.url) {
             this.detRoadIdx = rIdx;
             this.syncDetLists();
@@ -1137,38 +1322,31 @@ export default {
         audio: 1,
         transpose: this.profile.transpose,
         rect: rects.physical,
-        userAgent: (res.headers && (res.headers['User-Agent'] || res.headers['user-agent'])) || '',
-        referer: (res.headers && (res.headers.Referer || res.headers.referer)) || ''
+        userAgent: res.userAgent || (res.headers && (res.headers['User-Agent'] || res.headers['user-agent'])) || '',
+        referer: res.referer || (res.headers && (res.headers.Referer || res.headers.referer)) || '',
+        isLive: false,
+        panelOffset: this.profile.panelOffset,
+        planeId: this.profile.planeId,
+        swScale: this.profile.swScale,
+        bufScale: this.profile.bufScale,
+        bufferMs: (Number(this.settings.bufferSec) || 0) * 1000
       });
-      if (this.mode !== 'play') {
-        await release();
+      if (this._playGen !== myGen || this.mode !== 'play') {
+        if (openRes && openRes.ok) await this.closeNativeSession(false);
         return;
       }
       if (!openRes || !openRes.ok) {
         this.play.state = 'error';
+        this.playWaitingFrame = false;
         this.playStatusText = (openRes && openRes.error) || '播放器打开失败';
         return;
       }
       this.play.state = 'playing';
       this.play.durationMs = openRes.durationMs || res.durationMs || 0;
-      this.playStatusText = '播放中';
+      this.playWaitingFrame = true;
+      this.playStatusText = (Number(this.settings.bufferSec) || 0) > 0 ? '正在缓冲视频…' : '加载中…';
       this.saveCurrentHistory(startMs || 0);
-      this.applyDmModeToNative();
-      this.loadDanmakuForPlay(res.danmakuUrl || '');
       this.startPlayPoll();
-    },
-    async loadDanmakuForPlay(url) {
-      this.dmList = [];
-      this.dmSentIdx = 0;
-      await dmClear();
-      if (!url) return;
-      const r = await fetchDanmakuFromUrl(url);
-      if (r && r.ok && Array.isArray(r.list)) this.dmList = r.list;
-    },
-    applyDmModeToNative() {
-      const m = dmModeToInt(this.dmMode);
-      const px = DM_SIZE_PX[this.settings.dmSize || 'small'] || 16;
-      dmMode(m, px);
     },
     startPlayPoll() {
       this.stopPlayPoll();
@@ -1184,24 +1362,43 @@ export default {
       if (this.mode !== 'play') return;
       const st = await status();
       if (!st || this.mode !== 'play') return;
-      if (typeof st.positionMs === 'number' && this.seekingVal < 0) this.play.positionMs = st.positionMs;
+      const frames = Number(st.frames) || 0;
+      this.play.frames = frames;
       if (typeof st.durationMs === 'number' && st.durationMs > 0) this.play.durationMs = st.durationMs;
       if (st.state) this.play.state = st.state;
+      if (st.state === 'error') {
+        this.playWaitingFrame = false;
+        this._seekIssuedAt = 0;
+        this.playStatusText = st.lastErrorMsg || st.lastError || '播放器错误';
+        this.stopPlayPoll();
+        return;
+      }
+      if (this.playWaitingFrame) {
+        const readyBase = (st.state === 'playing' || st.state === 'paused') && !st.seekPending && !st.resyncing && frames > 0;
+        let ready = false;
+        if (readyBase) {
+          if (this._seekIssuedAt > 0) {
+            ready = (Date.now() - this._seekIssuedAt >= 350) || (frames < this._seekFramesBefore);
+          } else {
+            ready = true;
+          }
+        }
+        if (ready) {
+          this.playWaitingFrame = false;
+          this._seekIssuedAt = 0;
+          this.playStatusText = '播放中';
+        }
+      } else if (st.state === 'playing' && frames > 0) {
+        this.playStatusText = '播放中';
+      }
+      if (typeof st.positionMs === 'number' && this.seekingVal < 0 && !this.playWaitingFrame) {
+        this.play.positionMs = st.positionMs;
+      }
       if (st.videoWidth > 0 && st.videoHeight > 0 && (st.videoWidth !== this.play.videoWidth || st.videoHeight !== this.play.videoHeight)) {
         this.play.videoWidth = st.videoWidth;
         this.play.videoHeight = st.videoHeight;
         const r = playVideoRectsFor(st.videoWidth, st.videoHeight, this.profile);
         setVideoRect(r.physical.x, r.physical.y, r.physical.width, r.physical.height);
-      }
-      if (this.dmMode !== 'off' && this.dmList.length) {
-        const pos = this.play.positionMs;
-        const batch = [];
-        while (this.dmSentIdx < this.dmList.length && this.dmList[this.dmSentIdx].progress <= pos + 600) {
-          if (this.dmList[this.dmSentIdx].progress >= pos - 1200) batch.push(this.dmList[this.dmSentIdx]);
-          this.dmSentIdx += 1;
-          if (batch.length >= 24) break;
-        }
-        if (batch.length) dmFeed(buildFeedText(batch));
       }
       if (st.state === 'ended' && this.settings.autoNextEp && this.playEpIdx + 1 < this.detEpisodes.length) {
         this.startPlayEpisode(this.playEpIdx + 1, 0);
@@ -1248,16 +1445,20 @@ export default {
       if (!isFinite(v) || !(this.play.durationMs > 0)) return;
       const targetMs = Math.round((v / this.seekBarMax) * this.play.durationMs);
       this.play.positionMs = targetMs;
-      this.dmSentIdx = 0;
-      await dmClear();
+      this.playWaitingFrame = true;
+      this.playStatusText = '加载中…';
+      this._seekIssuedAt = Date.now();
+      this._seekFramesBefore = this.play.frames || 0;
       await seek(targetMs);
     },
     async onSeekStep(deltaMs) {
       const dur = Number(this.play.durationMs) || 0;
       const target = Math.max(0, dur > 0 ? Math.min(dur - 1000, this.play.positionMs + deltaMs) : this.play.positionMs + deltaMs);
       this.play.positionMs = target;
-      this.dmSentIdx = 0;
-      await dmClear();
+      this.playWaitingFrame = true;
+      this.playStatusText = '加载中…';
+      this._seekIssuedAt = Date.now();
+      this._seekFramesBefore = this.play.frames || 0;
       await seek(target);
     },
     onPrevEpisode() {
@@ -1265,10 +1466,6 @@ export default {
     },
     onNextEpisode() {
       if (this.playEpIdx + 1 < this.detEpisodes.length) this.startPlayEpisode(this.playEpIdx + 1, 0);
-    },
-    onCyclePlayDmMode() {
-      this.onCycleDmMode();
-      this.applyDmModeToNative();
     },
     onSwitchPlayRight(t) {
       this.playRightTab = t;
@@ -1292,18 +1489,36 @@ export default {
       this.startPlayEpisode(this.playEpIdx, this.play.positionMs || 0);
     },
     async onBackFromPlay() {
-      await this.teardownPlay(true);
-      this.mode = 'detail';
-    },
-    async teardownPlay(releasePlane) {
+      // 参考 PenBili onBack：先同步递增代际，再停止播放并等待 KMS 视频平面真正卸载后再切回详情页
+      const myGen = (this._playGen || 0) + 1;
+      this._playGen = myGen;
       this.stopPlayPoll();
       if (this.mode === 'play' && this.play.positionMs > 0) this.saveCurrentHistory(this.play.positionMs);
       keepScreenOff();
+      await this.closeNativeSession(false);
+      if (this._playGen !== myGen) return;
+      this.mode = 'detail';
+      this.playWaitingFrame = false;
+      this.play = { state: 'idle', positionMs: 0, durationMs: 0, frames: 0, videoWidth: 1280, videoHeight: 720 };
+    },
+    async closeNativeSession(doRelease) {
       try {
-        await dmClear();
         await stop();
-        if (releasePlane) await release();
+        // 轮询等待 native worker 拆完管线并释放 KMS 平面（最多 900ms，通常 150ms 内完成）
+        const t0 = Date.now();
+        while (Date.now() - t0 < 900) {
+          const st = await status();
+          if (!st || st.planeActive === false || st.state === 'idle' || st.state === 'stopped') break;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        if (doRelease) await release();
       } catch (e) { /* 忽略 */ }
+    },
+    async teardownPlay(doRelease) {
+      this.stopPlayPoll();
+      if (this.mode === 'play' && this.play.positionMs > 0) this.saveCurrentHistory(this.play.positionMs);
+      keepScreenOff();
+      await this.closeNativeSession(!!doRelease);
     }
   }
 };

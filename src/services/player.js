@@ -310,6 +310,8 @@ function deviceArgs(opts) {
   /* 第 21/22 位 = 全屏 cover 裁切量（0 = 普通态不裁）。见 session.h 注释。 */
   const cx = intOr(o.cropX, 0);
   const cy = intOr(o.cropY, 0);
+  /* 第 23 位 = 点播预缓冲时长（ms，0=关闭，缺省 3000，范围 0..30000）。 */
+  const bms = intOr(o.bufferMs, 3000);
   return [
     intOr(o.panelOffset, -1),
     intOr(o.planeId, 0),
@@ -318,7 +320,8 @@ function deviceArgs(opts) {
     sw >= 1 && sw <= 3 ? sw : 0,
     buf < 50 ? 50 : buf > 400 ? 400 : buf,
     cx > 0 && cx <= 2048 ? cx : 0,
-    cy > 0 && cy <= 2048 ? cy : 0
+    cy > 0 && cy <= 2048 ? cy : 0,
+    bms < 0 ? 0 : bms > 30000 ? 30000 : bms
   ];
 }
 

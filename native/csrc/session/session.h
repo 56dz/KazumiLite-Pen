@@ -128,6 +128,8 @@ typedef struct {
      */
     int cropX;
     int cropY;
+    /* 点播预缓冲时长（毫秒，0 = 关闭预缓冲，缺省 3000，范围 0..30000） */
+    int bufferMs;
 } pb2_open_req_t;
 
 void pb2_open_req_free(pb2_open_req_t *req);

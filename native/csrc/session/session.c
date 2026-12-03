@@ -89,7 +89,7 @@
  * 就判失败。B 站 m4s URL 带 deadline（约 2h 过期）、断网、ffmpeg 秒退
  * 都会落进这个窗口。以前这里是「永久挂起且不报错」。
  */
-#define PB2_FIRST_FRAME_TIMEOUT_MS 15000
+#define PB2_FIRST_FRAME_TIMEOUT_MS 30000
 /* ffmpeg 存活探测周期（每 tick 都 waitpid 太浪费，1s 足够） */
 #define PB2_SRC_CHECK_MS 1000
 /*
@@ -427,6 +427,8 @@ typedef struct {
     /* 全屏 cover 的裁切量（物理像素，左右/上下各裁这么多）；见 session.h */
     int crop_x;
     int crop_y;
+    /* 点播预缓冲时长（毫秒，0 = 关闭，范围 0..30000） */
+    int buffer_ms;
     /* 【第二十九轮 v6】首帧时打一次 sink 实际协商到的 caps。
      * 排查绿边只需要一行：buffer 尺寸与 render-rect 是否相等。
      * 每次 OPEN 清零。 */
@@ -3464,8 +3466,27 @@ static int build_pipeline(pb2_open_req_t *req, int src_already_open) {
      * blocksize=65536：FIFO 上必须给，否则 filesrc 短读会破坏流（实测）。
      */
     if (g_w.src.is_http) {
-        n = snprintf(desc, sizeof(desc),
-                     "filesrc location=\"%s\" blocksize=65536 ! matroskademux name=vd", loc1);
+        if (g_w.buffer_ms > 0) {
+            /* 解复用前字节缓冲队列：按 ~256KB/s 预缓冲（0.5MB..6MB），上限 4MB..20MB。
+             * 放在 matroskademux 之前，音视频仍处于复用态，不会产生 A/V 分支死锁，
+             * 且能平滑吸收弱网抖动。 */
+            int sec = (g_w.buffer_ms + 500) / 1000;
+            int min_bytes = sec * 262144;
+            int max_bytes = sec * 1048576;
+            if (min_bytes < 262144) min_bytes = 262144;
+            if (min_bytes > 6291456) min_bytes = 6291456;
+            if (max_bytes < 4194304) max_bytes = 4194304;
+            if (max_bytes > 20971520) max_bytes = 20971520;
+            n = snprintf(desc, sizeof(desc),
+                         "filesrc location=\"%s\" blocksize=65536 ! "
+                         "queue max-size-buffers=0 max-size-time=0 "
+                         "max-size-bytes=%d min-threshold-bytes=%d ! "
+                         "matroskademux name=vd",
+                         loc1, max_bytes, min_bytes);
+        } else {
+            n = snprintf(desc, sizeof(desc),
+                         "filesrc location=\"%s\" blocksize=65536 ! matroskademux name=vd", loc1);
+        }
     } else {
         dmx = pick_demuxer(g_w.src.location, &raw1);
         if (raw1) {
@@ -3805,6 +3826,7 @@ static void do_open(pb2_open_req_t *req) {
     g_w.buf_scale = (req->bufScale >= 50 && req->bufScale <= 400) ? req->bufScale : 100;
     g_w.crop_x = (req->cropX > 0 && req->cropX <= 2048) ? req->cropX : 0;
     g_w.crop_y = (req->cropY > 0 && req->cropY <= 2048) ? req->cropY : 0;
+    g_w.buffer_ms = (req->bufferMs >= 0 && req->bufferMs <= 30000) ? req->bufferMs : 3000;
     /*
      * 【平面兜底重试】上一次 OPEN 已经判定「显式平面不可用」。这次不再用它，
      * 直接切「自动挑平面 + 软件缩放」。注意必须写在上面两行之后 ——
@@ -4425,6 +4447,16 @@ static void do_seek(long long target_ms) {
         had_old = g_w.src_ready;
         g_w.src_ready = 0;
 
+        /* 先关闭旧 ffmpeg 与旧 hold_fd，再拆旧管线并起新源：
+         * 1) 若旧 ffmpeg 已死，未关闭 hold_fd 会让 filesrc 死锁在 read() 里，
+         *    导致 teardown_pipeline_ex(0) 的 set_state(NULL) 永久卡死；
+         * 2) 动漫 CDN（如 lzcdn）对同一 IP 并发连接可能返回 5XX，先关旧连接再开新连接。 */
+        if (had_old) {
+            pb2_src_close(&old);
+            had_old = 0;
+        }
+        teardown_pipeline_ex(0);
+
         if (g_w.req) g_w.req->startMs = (int)clamped;
         {
             long long ts = pb2_now_ms();
@@ -4432,26 +4464,14 @@ static void do_seek(long long target_ms) {
                                          g_w.req->userAgent, g_w.req->referer, clamped,
                                          g_w.req->durationMs) != 0) {
                 pb2_logf("seek: new src open failed +%lldms", pb2_now_ms() - ts);
-                if (had_old) pb2_src_close(&old);
                 teardown_pipeline();
                 pb2_stats_patch_error(&g_w.stats, PB2_E_SEEK, "seek: source open failed");
                 pb2_stats_patch_seek(&g_w.stats, 0, clamped);
                 return;
             }
             g_w.src_ready = 1;
-            pb2_logf("seek: new src ready +%lldms (old ffmpeg still alive, reaped later)",
-                     pb2_now_ms() - ts);
+            pb2_logf("seek: new src ready +%lldms", pb2_now_ms() - ts);
         }
-
-        /* 旧源挂到待回收槽 */
-        if (had_old) {
-            reap_dying();
-            g_w.dying_src = old;
-            g_w.dying_pending = 1;
-        }
-
-        /* 只拆旧管线，保留刚建好的新源 */
-        teardown_pipeline_ex(0);
         if (build_pipeline(g_w.req, 1) != 0) {
             /*
              * 【P0-5】重建失败必须拆干净并置错，否则老代码会把
@@ -4911,8 +4931,13 @@ static void refresh_position(void) {
      *
      * base_ms 换算：网络源的 ffmpeg 用 -ss 定位，输出时间戳从 0 重基，
      * 所以对 JS 报告的位置 = base_ms + query_position()。本地文件 base_ms 恒 0。
+     *
+     * 【首帧前冻结进度】首个视频帧尚未上屏（first_frame_logged == 0）时，
+     * 音频分支或管线时钟可能已先启动，此时不能用 query_position 推进 last_pos_ms，
+     * 否则用户会看到「画面全黑，进度条已经在走」。
      */
-    if (gst_element_query_position(g_w.pipe, GST_FORMAT_TIME, &pos) && pos >= 0) {
+    if (g_w.first_frame_logged &&
+        gst_element_query_position(g_w.pipe, GST_FORMAT_TIME, &pos) && pos >= 0) {
         g_w.last_pos_ms = pos / 1000000LL + g_w.base_ms;
     }
     if (gst_element_query_duration(g_w.pipe, GST_FORMAT_TIME, &dur) && dur > 0) {
@@ -4924,6 +4949,14 @@ static void refresh_position(void) {
         }
     } else {
         dur = g_w.req ? g_w.req->durationMs : 0;
+    }
+    if (dur <= 0 && g_w.src_ready && g_w.src.is_http) {
+        long long probed = pb2_src_probe_duration_ms(&g_w.src);
+        if (probed > 0) {
+            dur = probed;
+            if (g_w.req) g_w.req->durationMs = probed;
+            pb2_logf("src: probed duration=%lldms from ffmpeg stderr", probed);
+        }
     }
     pb2_stats_patch_position(&g_w.stats, g_w.last_pos_ms, dur);
 
@@ -5297,8 +5330,8 @@ static void check_first_frame(void) {
      * 与上面 seek 重试的区别：那个针对「demuxer 不推 buffer」（vsrc_logged=0），
      * 这个针对「显式平面不可用」，两者可以叠加，各自只做一次。
      */
-    if (!g_w.plane_fallback_done && g_w.kms_plane_id > 0 &&
-        g_w.frame_epoch_ms > 0 && now - g_w.frame_epoch_ms >= 4000) {
+    if (!g_w.plane_fallback_done && g_w.vbranch && g_w.kms_plane_id > 0 &&
+        g_w.vbranch_ready_ms > 0 && now - g_w.vbranch_ready_ms >= 4000) {
         g_w.plane_fallback_done = 1;
         pb2_logf("first frame: none in %lldms with plane-id=%d -> fallback to auto plane",
                  now - g_w.frame_epoch_ms, g_w.kms_plane_id);
@@ -5311,14 +5344,18 @@ static void check_first_frame(void) {
         return;
     }
 
-    if (now - g_w.frame_epoch_ms >= PB2_FIRST_FRAME_TIMEOUT_MS) {
-        pb2_logf("first frame failed: no frame in %dms (alive=%d vbranch=%d) -> error",
-                 PB2_FIRST_FRAME_TIMEOUT_MS, g_w.pipeline_alive, g_w.vbranch);
-        pb2_stats_patch_error(&g_w.stats, PB2_E_NO_FIRST_FRAME,
-                              "no first frame within 15s");
-        pb2_stats_patch_state(&g_w.stats, PB2_STATE_ERROR);
-        teardown_pipeline();
-        g_w.frame_epoch_ms = 0;
+    {
+        long long ff_timeout = (long long)PB2_FIRST_FRAME_TIMEOUT_MS +
+                               (g_w.buffer_ms > 0 ? g_w.buffer_ms : 0);
+        if (now - g_w.frame_epoch_ms >= ff_timeout) {
+            pb2_logf("first frame failed: no frame in %lldms (alive=%d vbranch=%d buf=%dms) -> error",
+                     ff_timeout, g_w.pipeline_alive, g_w.vbranch, g_w.buffer_ms);
+            pb2_stats_patch_error(&g_w.stats, PB2_E_NO_FIRST_FRAME,
+                                  "no first frame within timeout");
+            pb2_stats_patch_state(&g_w.stats, PB2_STATE_ERROR);
+            teardown_pipeline();
+            g_w.frame_epoch_ms = 0;
+        }
     }
 }
 
