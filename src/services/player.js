@@ -9,8 +9,10 @@ export const SYSTEM_VIDEO_PLAYER_APPID = '8001661999525016';
 
 export function isSafeInput(s) {
   if (typeof s !== 'string' || !s.length || s.length > 2048) return false;
-  if (!/^https?:\/\/[^\s"'<>`]+$/i.test(s)) return false;
-  return !/[\r\n\0]/.test(s);
+  if (/[\r\n\0"'<>`]/.test(s)) return false;
+  if (/^https?:\/\/[^\s"'<>`]+$/i.test(s)) return true;
+  if (/^file:\/\/\/userdisk\/[^\s"'<>`]+$/i.test(s) && s.indexOf('..') < 0) return true;
+  return false;
 }
 
 // 查询当前已连接的 A2DP 蓝牙耳机 MAC 地址（未连接返回空串）。

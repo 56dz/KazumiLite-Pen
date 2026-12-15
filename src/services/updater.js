@@ -1,7 +1,7 @@
 // 检查更新（GitHub 56dz/KazumiLite-Pen + 下载镜像兜底）
 import { httpGetJson } from './net.js';
 
-export const APP_VERSION = '1.1.1';
+export const APP_VERSION = '1.1.2';
 export const REPO = '56dz/KazumiLite-Pen';
 export const REPO_URL = 'https://github.com/' + REPO;
 export const API_LATEST = 'https://api.github.com/repos/' + REPO + '/releases/latest';

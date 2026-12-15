@@ -207,7 +207,7 @@
           </scroller>
         </div>
 
-        <!-- 追番 / 历史页 -->
+        <!-- 追番 / 历史 / 离线缓存页 -->
         <div v-else-if="tab === 'library'" class="kz-scroll" :style="L.content">
           <div class="kz-topbar" :style="L.topBar">
             <div class="kz-chip-row">
@@ -217,9 +217,15 @@
               <div class="kz-chip" :style="libSub === 'history' ? theme.s.chipOn : theme.s.chip" @click="onSwitchLibSub('history')">
                 <text class="kz-chip-t" :style="libSub === 'history' ? theme.s.chipTextOn : theme.s.chipText">观看历史 ({{ historyList.length }})</text>
               </div>
+              <div class="kz-chip" :style="libSub === 'cache' ? theme.s.chipOn : theme.s.chip" @click="onSwitchLibSub('cache')">
+                <text class="kz-chip-t" :style="libSub === 'cache' ? theme.s.chipTextOn : theme.s.chipText">离线缓存 ({{ videoCacheList.length }})</text>
+              </div>
             </div>
             <div v-if="libSub === 'history' && historyList.length" class="kz-top-act" :style="theme.s.btnMuted" @click="onClearHistory">
               <text class="kz-top-act-t" :style="theme.s.textDim">清空</text>
+            </div>
+            <div v-if="libSub === 'cache' && videoCacheList.length" class="kz-top-act" :style="theme.s.btnMuted" @click="onClearVideoCache">
+              <text class="kz-top-act-t" :style="theme.s.textDim">清空 ({{ videoCacheSizeText }})</text>
             </div>
           </div>
           <scroller class="kz-scroll" :style="L.browseBody" scroll-direction="vertical" show-scrollbar="false">
@@ -265,6 +271,26 @@
                 </div>
                 <div class="kz-row-val" :style="theme.s.btnTonal">
                   <text class="kz-row-val-t" :style="theme.s.btnTonalText">播放</text>
+                </div>
+              </div>
+            </div>
+            <div v-if="libSub === 'cache' && !videoCacheList.length" class="kz-state-row" :style="L.wide">
+              <text class="kz-state-t" :style="theme.s.textDim">暂无离线缓存视频，在番剧详情页切换「缓存剧集」即可下载</text>
+            </div>
+            <div v-if="libSub === 'cache' && videoCacheList.length" class="kz-list-wrap">
+              <div
+                class="kz-row-card"
+                v-for="vc in videoCacheList"
+                :key="vc.cacheId"
+                :style="st(L.wide, theme.s.card)"
+                @click="onOpenCachedVideo(vc)"
+              >
+                <div class="kz-row-main">
+                  <text class="kz-row-title" :style="theme.s.text">{{ (vc.nameCn || vc.name) + ' · ' + vc.epName }}</text>
+                  <text class="kz-row-sub" :style="vc.status === 'done' ? theme.s.accentText : theme.s.textDim">{{ videoCacheItemSub(vc) }}</text>
+                </div>
+                <div class="kz-row-val" :style="theme.s.btnMuted" @click.stop="onDeleteVideoCache(vc.cacheId)">
+                  <text class="kz-row-val-t" :style="theme.s.textDim">{{ vc.status === 'downloading' ? '取消' : '删除' }}</text>
                 </div>
               </div>
             </div>
@@ -342,6 +368,16 @@
                 </div>
                 <div class="kz-row-val" :style="theme.s.btnTonal">
                   <text class="kz-row-val-t" :style="theme.s.btnTonalText">系统播放</text>
+                </div>
+              </div>
+
+              <div class="kz-row-card" :style="st(L.wide, theme.s.card)" @click="onClearDataCache">
+                <div class="kz-row-main">
+                  <text class="kz-row-title" :style="theme.s.text">页面数据与离线缓存</text>
+                  <text class="kz-row-sub" :style="theme.s.textDim">{{ cacheSummaryText }}</text>
+                </div>
+                <div class="kz-row-val" :style="theme.s.btnMuted">
+                  <text class="kz-row-val-t" :style="theme.s.text">{{ dataCacheClearedNote || '清数据缓存' }}</text>
                 </div>
               </div>
 
@@ -452,8 +488,8 @@
             <text class="kz-play-banner-t" :style="detPlayIsErr ? theme.s.dangerText : theme.s.accentText">{{ detPlayStatusText }}</text>
           </div>
 
-          <div v-if="detRoads.length > 1" class="kz-topbar" :style="L.detailHeader">
-            <scroller class="kz-chip-scroll" scroll-direction="horizontal" show-scrollbar="false">
+          <div class="kz-topbar" :style="L.detailHeader">
+            <scroller v-if="detRoads.length > 1" class="kz-chip-scroll" scroll-direction="horizontal" show-scrollbar="false">
               <div class="kz-chip-row">
                 <div
                   class="kz-chip"
@@ -466,6 +502,12 @@
                 </div>
               </div>
             </scroller>
+            <div v-else class="kz-chip-row">
+              <text class="kz-state-t" :style="theme.s.textDim">{{ detCacheMode ? '点击剧集开始离线缓存' : '点击剧集播放（已缓存优先本地）' }}</text>
+            </div>
+            <div class="kz-top-act" :style="detCacheMode ? theme.s.chipOn : theme.s.btnTonal" @click="onToggleDetCacheMode">
+              <text class="kz-top-act-t" :style="detCacheMode ? theme.s.chipTextOn : theme.s.btnTonalText">{{ detCacheMode ? '缓存中(切回播放)' : '缓存剧集' }}</text>
+            </div>
           </div>
 
           <div v-if="detStateText" class="kz-state-row">
@@ -477,10 +519,10 @@
               class="kz-ep-btn"
               v-for="(ep, ei) in detEpisodes"
               :key="'ep-' + ei + '-' + ep.name"
-              :style="st(L.epBtn, detResolvingEpIdx === ei ? theme.s.chipOn : theme.s.card)"
-              @click="onPlayEpisode(ei)"
+              :style="st(L.epBtn, episodeBtnStyle(ei, ep))"
+              @click="onTapEpisode(ei)"
             >
-              <text class="kz-ep-btn-t" :style="detResolvingEpIdx === ei ? theme.s.chipTextOn : theme.s.text">{{ ep.name }}</text>
+              <text class="kz-ep-btn-t" :style="detResolvingEpIdx === ei ? theme.s.chipTextOn : theme.s.text">{{ episodeBtnLabel(ei, ep) }}</text>
             </div>
           </div>
         </scroller>
@@ -512,6 +554,18 @@ import {
   loadSearchHistory, saveSearchHistory, pushSearchHistory,
   formatTimeAgo
 } from '../../services/kazumi/library.js';
+import {
+  loadDataCache, saveDataCache, clearDataCache, getDataCacheStats,
+  getCalendarFromCache, setCalendarInCache,
+  getPopularFromCache, setPopularInCache,
+  getDetailFromCache, setDetailInCache
+} from '../../services/kazumi/data_cache.js';
+import {
+  formatBytes, toFilePlayUrl,
+  loadVideoCache, saveVideoCache, findCachedEpisode, verifyVideoCacheItems,
+  removeVideoCacheItem, startEpisodeOfflineDownload
+} from '../../services/kazumi/offline_cache.js';
+import { loadHttpJson } from '../../services/net.js';
 import { playWithSystemPlayer } from '../../services/player.js';
 import { imeInput } from '../../services/input.js';
 import { encodeQr, rowRuns } from '../../services/qrcode.js';
@@ -565,6 +619,9 @@ export default {
       collects: [],
       historyRaw: [],
       animeStreamCache: [],
+      dataCache: { version: 1, calendars: {}, popular: {}, details: {} },
+      dataCacheClearedNote: '',
+      videoCacheList: [],
       mineSub: 'settings',
       rules: [],
       ruleSyncing: false,
@@ -588,7 +645,8 @@ export default {
       detStateText: '',
       detPlayStatusText: '',
       detPlayIsErr: false,
-      detResolvingEpIdx: -1
+      detResolvingEpIdx: -1,
+      detCacheMode: false
     };
   },
   computed: {
@@ -671,6 +729,17 @@ export default {
     },
     detCurrentSource() {
       return this.detSources[this.detSrcIdx] || null;
+    },
+    videoCacheSizeText() {
+      let total = 0;
+      for (let i = 0; i < this.videoCacheList.length; i++) {
+        total += Number(this.videoCacheList[i].bytesDone || this.videoCacheList[i].bytesTotal || 0);
+      }
+      return formatBytes(total);
+    },
+    cacheSummaryText() {
+      const ds = getDataCacheStats(this.dataCache);
+      return '数据 ' + ds.totalCount + ' 项 · 离线视频 ' + this.videoCacheList.length + ' 集 (' + this.videoCacheSizeText + ')';
     }
   },
   mounted() {
@@ -678,6 +747,10 @@ export default {
   },
   beforeDestroy() {
     this._playGen = (this._playGen || 0) + 1;
+    if (this._dlPollTimer) {
+      clearInterval(this._dlPollTimer);
+      this._dlPollTimer = 0;
+    }
     if (typeof globalThis !== 'undefined') globalThis.__kazumiOnHide = null;
   },
   methods: {
@@ -710,68 +783,100 @@ export default {
       this.collects = await loadCollects();
       this.historyRaw = pruneHistory(await loadHistory(), this.collects);
       this.animeStreamCache = pruneAnimeStreamCache(await loadAnimeStreamCache(), this.collects);
+      this.dataCache = await loadDataCache();
+      const mod = await loadHttpJson();
+      const rawVc = await loadVideoCache();
+      this.videoCacheList = verifyVideoCacheItems(rawVc, mod);
+      if (this.videoCacheList.length !== rawVc.length) saveVideoCache(this.videoCacheList);
       this.searchHistory = await loadSearchHistory();
       this.rules = sortRulesByPerformance(await loadRules());
       const qr = encodeQr(REPO_URL);
       if (qr && qr.grid) this.aboutQrRows = rowRuns(qr.grid);
-      this.loadCalendar();
+      this.loadCalendar(false);
     },
     onSwitchTab(id) {
       this.tab = id;
-      if (id === 'calendar' && !this.activeAnimeList.length && !this.calLoading) this.loadCalendar();
-      if (id === 'popular' && !this.popItems.length && !this.popLoading) this.loadPopular(true);
+      if (id === 'calendar' && !this.activeAnimeList.length && !this.calLoading) this.loadCalendar(false);
+      if (id === 'popular' && !this.popItems.length && !this.popLoading) this.loadPopular(true, false);
     },
     onPickWeekday(dayId) {
       this.calDay = dayId;
     },
     onCycleSeason() {
       this.seasonOffset = this.seasonOffset <= -3 ? 0 : this.seasonOffset - 1;
-      this.loadCalendar();
+      this.loadCalendar(false);
     },
     onRefreshCurrent() {
-      if (this.tab === 'calendar') this.loadCalendar();
-      else if (this.tab === 'popular') this.loadPopular(true);
+      if (this.tab === 'calendar') this.loadCalendar(true);
+      else if (this.tab === 'popular') this.loadPopular(true, true);
     },
-    async loadCalendar() {
-      this.calLoading = true;
+    async loadCalendar(forceRefresh) {
+      const season = seasonRange(this.seasonOffset);
+      const cached = getCalendarFromCache(this.dataCache, season.start);
+      if (cached && cached.days && cached.days.some((d) => d && d.length)) {
+        this.calDays = cached.days;
+        this.calError = '';
+        if (!forceRefresh && !cached.expired) {
+          this.calLoading = false;
+          return;
+        }
+      }
+      this.calLoading = !cached;
       this.calError = '';
       const r = await fetchCalendar({
         bangumiAccel: this.settings.bangumiAccel,
         imageAccel: this.settings.imageAccel,
-        season: seasonRange(this.seasonOffset)
+        season: season
       });
       this.calLoading = false;
-      if (r.ok) this.calDays = r.days;
-      else this.calError = r.message || '时间表加载失败';
+      if (r.ok) {
+        this.calDays = r.days;
+        this.dataCache = setCalendarInCache(this.dataCache, season.start, r.days);
+        saveDataCache(this.dataCache);
+      } else if (!cached) {
+        this.calError = r.message || '时间表加载失败';
+      }
     },
     onPickPopTag(tagId) {
       this.popTag = tagId;
-      this.loadPopular(true);
+      this.loadPopular(true, false);
     },
     onLoadMorePopular() {
-      this.loadPopular(false);
+      this.loadPopular(false, true);
     },
-    async loadPopular(reset) {
+    async loadPopular(reset, forceRefresh) {
       if (this.popLoading) return;
       if (reset) {
         this.popOffset = 0;
         this.popItems = [];
         this.popHasMore = true;
+        const cached = getPopularFromCache(this.dataCache, this.popTag);
+        if (cached && cached.items.length) {
+          this.popItems = cached.items;
+          this.popOffset = cached.items.length;
+          this.popHasMore = !cached.noMore;
+          this.popError = '';
+          if (!forceRefresh && !cached.expired) return;
+        }
       }
-      this.popLoading = true;
+      this.popLoading = !this.popItems.length;
       this.popError = '';
       const r = await fetchPopular({
         tag: this.popTag,
         limit: 20,
-        offset: this.popOffset,
+        offset: reset ? 0 : this.popOffset,
         imageAccel: this.settings.imageAccel
       });
       this.popLoading = false;
       if (r.ok) {
         this.popItems = reset ? r.items : this.popItems.concat(r.items);
-        this.popOffset += r.items.length;
+        this.popOffset = this.popItems.length;
         this.popHasMore = !r.noMore;
-      } else {
+        if (reset) {
+          this.dataCache = setPopularInCache(this.dataCache, this.popTag, this.popItems, r.noMore);
+          saveDataCache(this.dataCache);
+        }
+      } else if (!this.popItems.length) {
         this.popError = r.message || '推荐番剧加载失败';
       }
     },
@@ -1109,11 +1214,21 @@ export default {
       this.detStateText = '正在匹配播放源…';
       this.mode = 'detail';
       if (anime.id > 0 && !anime.summary) {
-        fetchSubjectDetail(anime.id, { bangumiAccel: this.settings.bangumiAccel, imageAccel: this.settings.imageAccel }).then((d) => {
-          if (d && d.ok && d.item && this.detAnime.id === d.item.id) {
-            this.detAnime = Object.assign({}, this.detAnime, d.item);
-          }
-        });
+        const cachedDet = getDetailFromCache(this.dataCache, anime.id);
+        if (cachedDet && cachedDet.item) {
+          this.detAnime = Object.assign({}, this.detAnime, cachedDet.item);
+        }
+        if (!cachedDet || cachedDet.expired) {
+          fetchSubjectDetail(anime.id, { bangumiAccel: this.settings.bangumiAccel, imageAccel: this.settings.imageAccel }).then((d) => {
+            if (d && d.ok && d.item) {
+              this.dataCache = setDetailInCache(this.dataCache, d.item.id, d.item);
+              saveDataCache(this.dataCache);
+              if (this.detAnime.id === d.item.id) {
+                this.detAnime = Object.assign({}, this.detAnime, d.item);
+              }
+            }
+          });
+        }
       }
       const cached = this.restoreCachedDetailSources(this.detAnime);
       if (cached && cached.length) {
@@ -1309,12 +1424,212 @@ export default {
       this.detPlayStatusText = '';
       this.syncDetLists();
     },
+    onToggleDetCacheMode() {
+      this.detCacheMode = !this.detCacheMode;
+      this.detPlayIsErr = false;
+      this.detPlayStatusText = this.detCacheMode ? '已切换到缓存模式：点击任意剧集后台下载' : '';
+    },
+    episodeBtnStyle(ei, ep) {
+      if (this.detResolvingEpIdx === ei) return this.theme.s.chipOn;
+      const vc = findCachedEpisode(this.videoCacheList, this.detAnime, ei, ep && ep.name);
+      if (vc && vc.status === 'done') return this.theme.s.statusPill;
+      if (vc && vc.status === 'downloading') return this.theme.s.btnTonal;
+      return this.theme.s.card;
+    },
+    episodeBtnLabel(ei, ep) {
+      const base = (ep && ep.name) || ('第' + (ei + 1) + '集');
+      const vc = findCachedEpisode(this.videoCacheList, this.detAnime, ei, base);
+      if (!vc) return base;
+      if (vc.status === 'done') return base + ' · 已缓存';
+      if (vc.status === 'downloading') {
+        if (vc.segTotal > 0) return base + ' · ' + Math.round((vc.segDone * 100) / vc.segTotal) + '%';
+        if (vc.bytesTotal > 0) return base + ' · ' + Math.round((vc.bytesDone * 100) / vc.bytesTotal) + '%';
+        return base + ' · 缓存中';
+      }
+      return base;
+    },
+    onTapEpisode(ei) {
+      if (this.detCacheMode) this.onCacheEpisode(ei);
+      else this.onPlayEpisode(ei);
+    },
+    videoCacheItemSub(vc) {
+      if (!vc) return '';
+      if (vc.status === 'done') return '已缓存 · ' + formatBytes(vc.bytesDone || vc.bytesTotal) + (vc.ruleName ? (' · ' + vc.ruleName) : '');
+      if (vc.status === 'downloading') {
+        const pct = vc.segTotal > 0
+          ? Math.round((vc.segDone * 100) / vc.segTotal) + '% (' + vc.segDone + '/' + vc.segTotal + ')'
+          : (vc.bytesTotal > 0 ? Math.round((vc.bytesDone * 100) / vc.bytesTotal) + '%' : formatBytes(vc.bytesDone));
+        return '下载中 ' + pct + (vc.speedKBps > 0 ? (' · ' + vc.speedKBps + ' KB/s') : '');
+      }
+      return '缓存失败' + (vc.error ? ('：' + vc.error) : '');
+    },
+    async onClearDataCache() {
+      this.dataCache = await clearDataCache();
+      this.dataCacheClearedNote = '已清理';
+      setTimeout(() => { this.dataCacheClearedNote = ''; }, 2000);
+    },
+    async onOpenCachedVideo(vc) {
+      if (!vc || vc.status !== 'done' || !vc.localPath) return;
+      const playUrl = toFilePlayUrl(vc.localPath);
+      const title = ((vc.nameCn || vc.name) || '离线缓存') + ' · ' + vc.epName;
+      await playWithSystemPlayer(playUrl, title, { videoRef: this.$refs.sysAudioBridge });
+    },
+    async onDeleteVideoCache(cacheId) {
+      if (!this._dlJobs) this._dlJobs = {};
+      const job = this._dlJobs[cacheId];
+      if (job && job.mod && typeof job.mod.cancelDownload === 'function') {
+        try { job.mod.cancelDownload(job.jobId); } catch (e) {}
+        delete this._dlJobs[cacheId];
+      }
+      const target = this.videoCacheList.find((x) => x.cacheId === cacheId);
+      if (target) await removeVideoCacheItem(target);
+      this.videoCacheList = this.videoCacheList.filter((x) => x.cacheId !== cacheId);
+      saveVideoCache(this.videoCacheList);
+    },
+    async onClearVideoCache() {
+      if (!this._dlJobs) this._dlJobs = {};
+      const mod = await loadHttpJson();
+      const ids = Object.keys(this._dlJobs);
+      for (let i = 0; i < ids.length; i++) {
+        const j = this._dlJobs[ids[i]];
+        if (j && j.mod && typeof j.mod.cancelDownload === 'function') {
+          try { j.mod.cancelDownload(j.jobId); } catch (e) {}
+        }
+      }
+      this._dlJobs = {};
+      for (let i = 0; i < this.videoCacheList.length; i++) {
+        await removeVideoCacheItem(this.videoCacheList[i], mod);
+      }
+      this.videoCacheList = [];
+      saveVideoCache([]);
+    },
+    ensureDlPolling() {
+      if (this._dlPollTimer) return;
+      this._dlPollTimer = setInterval(() => this.pollDownloadJobs(), 600);
+    },
+    pollDownloadJobs() {
+      if (!this._dlJobs) return;
+      const ids = Object.keys(this._dlJobs);
+      if (!ids.length) {
+        clearInterval(this._dlPollTimer);
+        this._dlPollTimer = 0;
+        return;
+      }
+      let dirty = false;
+      const nextList = this.videoCacheList.slice();
+      for (let i = 0; i < ids.length; i++) {
+        const cacheId = ids[i];
+        const job = this._dlJobs[cacheId];
+        if (!job || !job.mod || typeof job.mod.downloadStatus !== 'function') continue;
+        const st = job.mod.downloadStatus(job.jobId);
+        if (!st) continue;
+        const idx = nextList.findIndex((x) => x.cacheId === cacheId);
+        if (idx < 0) {
+          delete this._dlJobs[cacheId];
+          continue;
+        }
+        const cur = nextList[idx];
+        if (st.state === 'running') {
+          nextList[idx] = Object.assign({}, cur, {
+            status: 'downloading',
+            bytesDone: st.bytesDone || 0,
+            bytesTotal: st.bytesTotal || 0,
+            segDone: st.segDone || 0,
+            segTotal: st.segTotal || cur.segTotal || 0,
+            speedKBps: st.speedKBps || 0
+          });
+          dirty = true;
+        } else if (st.state === 'done') {
+          delete this._dlJobs[cacheId];
+          nextList[idx] = Object.assign({}, cur, {
+            status: 'done',
+            bytesDone: st.bytesDone || cur.bytesDone || 0,
+            bytesTotal: st.bytesDone || cur.bytesTotal || 0,
+            segDone: st.segDone || cur.segTotal || 0,
+            speedKBps: 0,
+            error: '',
+            at: Date.now()
+          });
+          dirty = true;
+          saveVideoCache(nextList);
+        } else {
+          delete this._dlJobs[cacheId];
+          if (st.state === 'cancelled') {
+            nextList.splice(idx, 1);
+          } else {
+            nextList[idx] = Object.assign({}, cur, {
+              status: 'error',
+              speedKBps: 0,
+              error: st.error || '下载失败'
+            });
+          }
+          dirty = true;
+          saveVideoCache(nextList);
+        }
+      }
+      if (dirty) this.videoCacheList = nextList;
+    },
+    async onCacheEpisode(epIdx) {
+      const src = this.detCurrentSource;
+      if (!src || !Array.isArray(src.roads) || !src.roads.length) return;
+      const road = src.roads[this.detRoadIdx] || src.roads[0];
+      const ep = road && road.episodes && road.episodes[epIdx];
+      if (!ep) return;
+
+      const existing = findCachedEpisode(this.videoCacheList, this.detAnime, epIdx, ep.name);
+      if (existing && existing.status === 'done') {
+        this.detPlayIsErr = false;
+        this.detPlayStatusText = ep.name + ' 已在离线缓存中（' + formatBytes(existing.bytesDone) + '）';
+        return;
+      }
+      if (existing && existing.status === 'downloading') {
+        await this.onDeleteVideoCache(existing.cacheId);
+        this.detPlayIsErr = false;
+        this.detPlayStatusText = '已取消 ' + ep.name + ' 的离线缓存';
+        return;
+      }
+
+      this.detResolvingEpIdx = epIdx;
+      this.detPlayIsErr = false;
+      this.detPlayStatusText = '正在解析 ' + ep.name + ' 离线缓存地址…';
+      const started = await startEpisodeOfflineDownload({
+        anime: this.detAnime,
+        source: src,
+        epIdx: epIdx,
+        epName: ep.name,
+        epUrl: ep.url
+      });
+      this.detResolvingEpIdx = -1;
+      if (!started || !started.ok) {
+        this.detPlayIsErr = true;
+        this.detPlayStatusText = (started && started.message) || '启动离线缓存失败';
+        return;
+      }
+      if (!this._dlJobs) this._dlJobs = {};
+      this._dlJobs[started.record.cacheId] = { jobId: started.jobId, mod: started.mod };
+      this.videoCacheList = [started.record].concat(this.videoCacheList.filter((x) => x.cacheId !== started.record.cacheId));
+      saveVideoCache(this.videoCacheList);
+      this.ensureDlPolling();
+      this.detPlayIsErr = false;
+      this.detPlayStatusText = '已加入离线缓存队列：' + ep.name;
+    },
     async onPlayEpisode(epIdx) {
       const src = this.detCurrentSource;
       if (!src || !Array.isArray(src.roads) || !src.roads.length) return;
       const road = src.roads[this.detRoadIdx] || src.roads[0];
       const ep = road && road.episodes && road.episodes[epIdx];
       if (!ep) return;
+
+      const cachedEp = findCachedEpisode(this.videoCacheList, this.detAnime, epIdx, ep.name);
+      if (cachedEp && cachedEp.status === 'done' && cachedEp.localPath) {
+        const animeTitle = (this.detAnime && (this.detAnime.nameCn || this.detAnime.name)) || '番剧播放';
+        const launched = await playWithSystemPlayer(toFilePlayUrl(cachedEp.localPath), animeTitle + ' · ' + ep.name, {
+          videoRef: this.$refs.sysAudioBridge
+        });
+        this.detPlayIsErr = !(launched && launched.ok);
+        this.detPlayStatusText = (launched && launched.ok) ? ('已使用离线缓存播放：' + ep.name) : ((launched && launched.message) || '离线播放失败');
+        return;
+      }
 
       const gen = (this._playGen || 0) + 1;
       this._playGen = gen;

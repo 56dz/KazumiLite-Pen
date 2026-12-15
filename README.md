@@ -13,6 +13,9 @@
   - 跨规则源搜索结果自动按番名聚合去重，展示多播放源数量与封面
   - 支持 MacCMS `player_aaaa` / `/static/player/<from>.js`、`iframe` 递归追踪、Packer 解包、`#EXTM3U` 最优码率挑选与 QuickJS 轻量 DOM/播放器沙箱解析
   - 首次进入应用不再全局测速；首次点开单部番剧时按需检测可用流与测速，结合带宽与延迟综合评分优先展示最优流并缓存
+- **数据与离线视频双缓存（v1.1.2）**
+  - **页面与接口数据缓存**：时间表（按季度，TTL 6h）、推荐番剧（按分类，TTL 6h）、番剧详情（TTL 7d）本地持久化，二次打开秒开展示，离线或弱网时自动兜底；支持在「我的 -> 页面数据与离线缓存」一键清理
+  - **离线视频缓存**：基于 `libjsapi_httpjson.so` 原生后台线程流式下载（支持 MP4 直链与无加密 HLS `.m3u8` 分片合并单文件 `.ts`）保存至 `/userdisk/kazumi_cache`；详情页可切换「缓存剧集」模式下载，「追番 -> 离线缓存」支持进度查看、离线直接 `file://` 拉起系统播放器秒播及单条/全部清理
 - **系统播放器与蓝牙音频路由（v1.1.1）**
   - 统一拉起有道系统视频播放器（`falcon://8001661999525016/index`）进行硬件解码播放
   - 起播前通过原生 `httpjson.btStatus()`（`bluealsa-aplay -L` + `bluetoothctl` Audio Sink 回退，参照 BiliNext）读取已连接 A2DP 蓝牙耳机 MAC，并经隐藏 `<video>` 桥接调用 `setAudioDeviceType(type, mac)` 同步蓝牙/扬声器音频路由
@@ -45,7 +48,7 @@ cd KazumiLite
 ..\env\node18\node-v18.20.8-win-x64\node.exe ..\env\node_modules\aiot-vue-cli\src\cli.js -q -p
 
 # 3. 推送并安装到词典笔
-..\env\adb\adb.exe push 8002026120200001.1_1_1.amr /tmp/app.amr
+..\env\adb\adb.exe push 8002026120200001.1_1_2.amr /tmp/app.amr
 ..\env\adb\adb.exe shell "miniapp_cli install /tmp/app.amr && miniapp_cli start 8002026120200001 index"
 ```
 

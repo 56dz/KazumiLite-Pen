@@ -34,6 +34,17 @@ import {
 import { buildProfile, detectModelFromText, DEVICE_PRESETS } from '../src/services/device_profile.js';
 import { buildLayout, layoutStyles, GRID_GAP, GRID_PAD_LEFT } from '../src/services/layout.js';
 import {
+  loadDataCache, saveDataCache, clearDataCache, getDataCacheStats,
+  getCalendarFromCache, setCalendarInCache, CALENDAR_TTL_MS,
+  getPopularFromCache, setPopularInCache,
+  getDetailFromCache, setDetailInCache
+} from '../src/services/kazumi/data_cache.js';
+import {
+  OFFLINE_CACHE_DIR, formatBytes, toFilePlayUrl,
+  parseM3u8Segments, findCachedEpisode, verifyVideoCacheItems,
+  startEpisodeOfflineDownload
+} from '../src/services/kazumi/offline_cache.js';
+import {
   SYSTEM_VIDEO_PLAYER_APPID,
   isSafeInput,
   getConnectedBluetoothMac,
@@ -329,4 +340,64 @@ assert.ok(initMatch, 'initApp not found');
 assert.equal(initMatch[0].includes('runRuleAvailabilityCheck'), false, 'initApp must not auto speedtest on startup');
 assert.equal(initMatch[0].includes('showProbeModal = true'), false, 'initApp must not show probe modal on startup');
 
-console.log('ALL KAZUMILITE TESTS PASSED (4 devices + frosted UI + system player + BT route + per-anime speedtest + collects)');
+// 13. 页面数据缓存（时间表 / 推荐 / 详情 TTL 与统计清理）
+let dc = setCalendarInCache(null, '2026-10-01', [[{ id: 1, name: 'A' }], [], [], [], [], [], []], 1000);
+const calHit = getCalendarFromCache(dc, '2026-10-01', 2000);
+assert.ok(calHit && !calHit.expired);
+const calStale = getCalendarFromCache(dc, '2026-10-01', 1000 + CALENDAR_TTL_MS + 1);
+assert.ok(calStale && calStale.expired);
+dc = setPopularInCache(dc, '', [{ id: 2, name: 'B' }], false, 2000);
+assert.equal(getPopularFromCache(dc, '', 3000).items[0].id, 2);
+dc = setDetailInCache(dc, 400602, { id: 400602, nameCn: '芙莉莲', summary: '简介' }, 3000);
+assert.equal(getDetailFromCache(dc, 400602, 4000).item.summary, '简介');
+assert.equal(getDataCacheStats(dc).totalCount, 3);
+const clearedDc = await clearDataCache();
+assert.equal(getDataCacheStats(clearedDc).totalCount, 0);
+
+// 14. 离线视频缓存（本地 file:// 安全路径、M3U8 分片解析、文件校验、下载启动）
+assert.equal(isSafeInput('file:///userdisk/kazumi_cache/ep1.ts'), true);
+assert.equal(isSafeInput('file:///userdisk/kazumi_cache/../etc/passwd'), false);
+assert.equal(toFilePlayUrl('/userdisk/kazumi_cache/a.mp4'), 'file:///userdisk/kazumi_cache/a.mp4');
+assert.equal(formatBytes(1536), '1.5 KB');
+assert.equal(formatBytes(2621440), '2.5 MB');
+
+const m3u8Parsed = parseM3u8Segments('#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:5.0,\nseg0.ts\n#EXTINF:5.0,\n/abs/seg1.ts\n', 'https://cdn.test/v/index.m3u8');
+assert.equal(m3u8Parsed.encrypted, false);
+assert.deepEqual(m3u8Parsed.segments, [
+  'https://cdn.test/v/init.mp4',
+  'https://cdn.test/v/seg0.ts',
+  'https://cdn.test/abs/seg1.ts'
+]);
+assert.equal(parseM3u8Segments('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="k.key"\nseg0.ts\n', 'https://cdn.test/').encrypted, true);
+
+const verifiedVc = verifyVideoCacheItems([
+  { cacheId: 'ok1', subjectId: 101, nameCn: 'A', epIdx: 0, epName: '第1集', localPath: '/userdisk/kazumi_cache/ok1.ts', status: 'done', bytesDone: 100 },
+  { cacheId: 'gone', subjectId: 102, nameCn: 'B', epIdx: 0, epName: '第1集', localPath: '/userdisk/kazumi_cache/gone.ts', status: 'done', bytesDone: 100 },
+  { cacheId: 'interrupted', subjectId: 103, nameCn: 'C', epIdx: 0, epName: '第1集', localPath: '/userdisk/kazumi_cache/c.ts', status: 'downloading', bytesDone: 50 }
+], {
+  fileInfo: (p) => (p.endsWith('ok1.ts') ? { exists: true, size: 123456 } : { exists: false, size: 0 })
+});
+assert.equal(verifiedVc.length, 2);
+assert.equal(verifiedVc[0].bytesDone, 123456);
+assert.equal(verifiedVc[1].status, 'error');
+assert.ok(findCachedEpisode(verifiedVc, { id: 101 }, 0, '第1集'));
+
+let dlDest = '';
+const dlStart = await startEpisodeOfflineDownload({
+  anime: { id: 400602, nameCn: '葬送的芙莉莲' },
+  source: { label: 'AGE', rule: { name: 'AGE' }, src: '/detail/1' },
+  epIdx: 0,
+  epName: '第1集',
+  epUrl: 'https://cdn.test/ep1.mp4',
+  resolvedStream: { ok: true, url: 'https://cdn.test/ep1.mp4', userAgent: 'UA', referer: 'https://cdn.test/' },
+  modOverride: {
+    ensureDir: (d) => d === OFFLINE_CACHE_DIR,
+    startDownload: (u, h, dest) => { dlDest = dest; return 7; },
+    startSegDownload: () => -1
+  }
+});
+assert.equal(dlStart.ok, true);
+assert.equal(dlStart.jobId, 7);
+assert.ok(dlDest.startsWith(OFFLINE_CACHE_DIR + '/') && dlDest.endsWith('.mp4'));
+
+console.log('ALL KAZUMILITE TESTS PASSED (4 devices + frosted UI + system player + BT route + per-anime speedtest + collects + caches)');
