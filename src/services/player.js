@@ -1,6 +1,9 @@
-// 系统视频播放器调用模块（参照 BiliNext player.js）
+// 系统视频播放器调用模块（完全参照 BiliNext player.js）
 // 已彻底移除内置 KMS/MPP 播放器，统一调用有道词典笔系统自带视频播放器（8001661999525016），
-// 并在拉起前通过隐藏 <video ref="sysAudioBridge"> 同步蓝牙 A2DP / 扬声器音频路由。
+// 并在拉起前通过原生 httpjson.btStatus()（bluealsa + bluetoothctl 回退）获取 A2DP 蓝牙耳机 MAC，
+// 再经隐藏 <video ref="sysAudioBridge"> 调用 setAudioDeviceType(type, mac) 同步音频路由。
+import { loadHttpJson } from './net.js';
+import { logWarn } from './storage.js';
 
 export const SYSTEM_VIDEO_PLAYER_APPID = '8001661999525016';
 
@@ -10,10 +13,25 @@ export function isSafeInput(s) {
   return !/[\r\n\0]/.test(s);
 }
 
-// 查询当前已连接的 A2DP 蓝牙耳机 MAC 地址（未连接或运行环境不支持时返回空串）
-export async function getConnectedBluetoothMac(btOverride) {
+// 查询当前已连接的 A2DP 蓝牙耳机 MAC 地址（未连接返回空串）。
+// 优先调用原生 httpjson.btStatus()（与 BiliNext player.c / jsapi_player2.c 完全一致的
+// bluealsa-aplay -L + bluetoothctl devices/info Audio Sink 探测），兼容回退 $falcon.jsapi.bluetooth。
+export async function getConnectedBluetoothMac(modOverride) {
   try {
-    const bt = btOverride || (typeof $falcon !== 'undefined' && $falcon && $falcon.jsapi ? $falcon.jsapi.bluetooth : null);
+    const m = modOverride || (await loadHttpJson());
+    if (m && typeof m.btStatus === 'function') {
+      const r = await m.btStatus();
+      if (r && r.ok && r.connected && typeof r.mac === 'string') {
+        const mac = r.mac.trim();
+        if (mac) return mac;
+      }
+      if (r && r.ok) return '';
+    }
+  } catch (e) { /* 忽略原生探测异常，继续回退 */ }
+  try {
+    const bt = (modOverride && modOverride.getConnectedDevices)
+      ? modOverride
+      : (typeof $falcon !== 'undefined' && $falcon && $falcon.jsapi ? $falcon.jsapi.bluetooth : null);
     if (!bt) return '';
     if (typeof bt.getConnectedDevices === 'function') {
       const r = await bt.getConnectedDevices();
@@ -48,6 +66,7 @@ export async function syncSystemPlayerAudioRoute(videoRef, opts) {
   const type = mac ? 4 : 0;
   try {
     videoRef.setAudioDeviceType(type, mac);
+    logWarn('[kazumi] system player audio route preset type=' + type + (mac ? ' mac=' + mac : ''));
     return { ok: true, type: type, mac: mac };
   } catch (e) {
     return { ok: false, type: type, mac: mac, reason: String((e && e.message) || e || 'SET_FAILED') };

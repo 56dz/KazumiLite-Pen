@@ -19,18 +19,24 @@ import {
   formatSpeedText,
   normalizeRuleCoverUrl,
   mergeSearchHits,
-  buildMaccmsPlayerScriptUrl
+  buildMaccmsPlayerScriptUrl,
+  computeStreamQualityScore,
+  sortSourcesByQuality
 } from '../src/services/kazumi/rules.js';
 import { executeHtmlInSandbox, polyfillAtob, polyfillBtoa, decodeEmbeddedMediaUrl } from '../src/services/kazumi/js_sandbox.js';
 import {
-  upsertCollect, pushHistory, pruneHistory, findAnimeHistory, findEpisodeResumeMs,
-  RECENT_HISTORY_LIMIT, pushSearchHistory, normalizeSettings
+  upsertCollect, findCollect, normalizeCollects,
+  pushHistory, pruneHistory, findAnimeHistory, findEpisodeResumeMs,
+  RECENT_HISTORY_LIMIT, RECENT_STREAM_CACHE_LIMIT,
+  pushAnimeStreamCache, pruneAnimeStreamCache, findAnimeStreamCache,
+  pushSearchHistory, normalizeSettings
 } from '../src/services/kazumi/library.js';
 import { buildProfile, detectModelFromText, DEVICE_PRESETS } from '../src/services/device_profile.js';
 import { buildLayout, layoutStyles, GRID_GAP, GRID_PAD_LEFT } from '../src/services/layout.js';
 import {
   SYSTEM_VIDEO_PLAYER_APPID,
   isSafeInput,
+  getConnectedBluetoothMac,
   syncSystemPlayerAudioRoute,
   launchSystemPlayer,
   playWithSystemPlayer
@@ -68,6 +74,21 @@ const aBt = await syncSystemPlayerAudioRoute(mockVideoRef, { getMacFn: async () 
 assert.equal(aBt.ok, true);
 assert.equal(aBt.type, 4);
 assert.deepEqual(audioCall, { t: 4, m: 'AA:BB:CC:DD:EE:FF' });
+
+// 2.1 原生 httpjson.btStatus() 蓝牙耳机 MAC 探测（参照 BiliNext）
+const macFromBtStatus = await getConnectedBluetoothMac({
+  btStatus: async () => ({
+    ok: true,
+    connected: true,
+    pcm: 'bluealsa:DEV=12:34:56:78:9A:BC,PROFILE=a2dp',
+    mac: '12:34:56:78:9A:BC'
+  })
+});
+assert.equal(macFromBtStatus, '12:34:56:78:9A:BC');
+const macDisconnected = await getConnectedBluetoothMac({
+  btStatus: async () => ({ ok: true, connected: false, pcm: '', mac: '' })
+});
+assert.equal(macDisconnected, '');
 
 let navTarget = '';
 let navOpts = null;
@@ -245,4 +266,67 @@ assert.equal(
   'https://dp.no3acg.com/player/ec.php?code=qw&if=1&from=lmm&url=https%3A%2F%2Fwww.lmm85.com%2Fplay%2F6067_1_1.html'
 );
 
-console.log('ALL KAZUMILITE TESTS PASSED (4 devices + frosted UI + system player + full Kazumi parsers)');
+// 10. 追番收藏修复（支持规则直搜 id=0 番剧 + 全量不截断 + 跨源去重）
+let colsAll = [];
+colsAll = upsertCollect(colsAll, { id: 0, name: '葬送的芙莉莲', nameCn: '葬送的芙莉莲' }, 'watching');
+assert.equal(colsAll.length, 1);
+assert.ok(findCollect(colsAll, { id: 0, name: '葬送的芙莉莲' }));
+assert.ok(findCollect(colsAll, { id: 400602, nameCn: '葬送的芙莉莲' }));
+colsAll = upsertCollect(colsAll, { id: 400602, nameCn: '葬送的芙莉莲' }, 'wish');
+assert.equal(colsAll.length, 1);
+assert.equal(colsAll[0].id, 400602);
+assert.equal(colsAll[0].collectType, 'wish');
+const manyCols = [];
+for (let i = 1; i <= 125; i++) {
+  manyCols.push({ id: 1000 + i, name: '追番' + i, nameCn: '追番' + i, collectType: i % 2 ? 'watching' : 'wish', at: i });
+}
+assert.equal(normalizeCollects(manyCols).length, 125);
+
+// 11. 单番可用流测速综合评分（高带宽 + 低延迟优先）与缓存保留策略（追番全量 + 最近 10 条）
+const scored = sortSourcesByQuality([
+  { key: 'fail', label: 'Fail', available: false, speedKBps: 0, latencyMs: 0 },
+  { key: 'slowBw', label: 'LowBW', available: true, speedKBps: 150, latencyMs: 150 },
+  { key: 'highLat', label: 'HighLat', available: true, speedKBps: 2000, latencyMs: 2800 },
+  { key: 'balanced', label: 'Balanced', available: true, speedKBps: 1500, latencyMs: 200 },
+  { key: 'good', label: 'Good', available: true, speedKBps: 800, latencyMs: 300 }
+]);
+assert.equal(scored[0].key, 'balanced');
+assert.equal(scored[1].key, 'good');
+assert.equal(scored[scored.length - 1].key, 'fail');
+assert.ok(computeStreamQualityScore(scored[0]) > computeStreamQualityScore(scored[2]));
+
+const allCollectTypes = [
+  { id: 101, name: '追番A', nameCn: '追番A', collectType: 'watching' },
+  { id: 102, name: '追番B', nameCn: '追番B', collectType: 'wish' }
+];
+let streamCache = [];
+streamCache = pushAnimeStreamCache(streamCache, {
+  subjectId: 101, name: '追番A', at: 100,
+  sources: [{ ruleName: 'AGE', src: '/1', available: true, speedKBps: 1200, latencyMs: 180, qualityScore: 82 }]
+}, allCollectTypes);
+streamCache = pushAnimeStreamCache(streamCache, {
+  subjectId: 102, name: '追番B', at: 101,
+  sources: [{ ruleName: 'DM84', src: '/2', available: true, speedKBps: 900, latencyMs: 220, qualityScore: 76 }]
+}, allCollectTypes);
+for (let i = 1; i <= 14; i++) {
+  streamCache = pushAnimeStreamCache(streamCache, {
+    subjectId: 300 + i, name: '临时番' + i, at: 200 + i,
+    sources: [{ ruleName: 'AGE', src: '/t/' + i, available: true, speedKBps: 600, latencyMs: 300, qualityScore: 65 }]
+  }, allCollectTypes);
+}
+assert.equal(RECENT_STREAM_CACHE_LIMIT, RECENT_HISTORY_LIMIT);
+assert.equal(streamCache.length, 2 + RECENT_STREAM_CACHE_LIMIT);
+assert.ok(findAnimeStreamCache(streamCache, { id: 101 }));
+assert.ok(findAnimeStreamCache(streamCache, { id: 102 }));
+assert.equal(findAnimeStreamCache(streamCache, { id: 301 }), null);
+assert.ok(findAnimeStreamCache(streamCache, { id: 314 }));
+assert.equal(pruneAnimeStreamCache(streamCache, []).length, RECENT_STREAM_CACHE_LIMIT);
+
+// 12. 首次启动不再自动测速（静态校验 index.vue）
+const indexVueText = fs.readFileSync(path.join(repoRoot, 'src/pages/index/index.vue'), 'utf8');
+const initMatch = /async initApp\(\)\s*\{[\s\S]*?\n\s{4}\},/.exec(indexVueText);
+assert.ok(initMatch, 'initApp not found');
+assert.equal(initMatch[0].includes('runRuleAvailabilityCheck'), false, 'initApp must not auto speedtest on startup');
+assert.equal(initMatch[0].includes('showProbeModal = true'), false, 'initApp must not show probe modal on startup');
+
+console.log('ALL KAZUMILITE TESTS PASSED (4 devices + frosted UI + system player + BT route + per-anime speedtest + collects)');

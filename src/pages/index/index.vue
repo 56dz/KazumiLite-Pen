@@ -230,7 +230,7 @@
               <div
                 class="kz-card"
                 v-for="item in collectCards"
-                :key="'col-' + item.id"
+                :key="'col-' + (item.animeKey || item.id || item.name)"
                 :style="st(L.card, theme.s.card)"
                 @click="onOpenDetail(item)"
               >
@@ -434,7 +434,7 @@
                 :style="detSrcIdx === si ? theme.s.chipOn : theme.s.chip"
                 @click="onPickDetSource(si)"
               >
-                <text class="kz-chip-t" :style="detSrcIdx === si ? theme.s.chipTextOn : theme.s.chipText">{{ s.label }}</text>
+                <text class="kz-chip-t" :style="detSrcIdx === si ? theme.s.chipTextOn : (s.probeStatus === 'fail' ? theme.s.textDim : theme.s.chipText)">{{ sourceChipLabel(s) }}</text>
               </div>
               <div v-if="!detSources.length" class="kz-chip" :style="theme.s.chip">
                 <text class="kz-chip-t" :style="theme.s.textDim">{{ detMatching ? '匹配规则源中…' : '暂无匹配源' }}</text>
@@ -442,7 +442,7 @@
             </div>
           </scroller>
           <div class="kz-top-act" :style="theme.s.btnMuted" @click="onRematchDetail">
-            <text class="kz-top-act-t" :style="theme.s.text">重搜</text>
+            <text class="kz-top-act-t" :style="theme.s.text">{{ detProbing ? '测速中' : '重测' }}</text>
           </div>
         </div>
 
@@ -501,12 +501,13 @@ import {
 import {
   loadRules, saveRules, fetchRuleShopIndex, fetchRuleJson,
   searchByRule, mergeSearchHits, fetchChaptersByRule, resolveEpisodeStream,
-  probeAllRulesAvailability, sortRulesByPerformance
+  probeAllRulesAvailability, probeAnimeSources, sortSourcesByQuality, sortRulesByPerformance
 } from '../../services/kazumi/rules.js';
 import {
   COLLECT_TYPES, DEFAULT_SETTINGS,
-  loadSettings, saveSettings, loadCollects, saveCollects, upsertCollect,
+  loadSettings, saveSettings, loadCollects, saveCollects, upsertCollect, findCollect,
   loadHistory, saveHistory, pushHistory, pruneHistory,
+  loadAnimeStreamCache, saveAnimeStreamCache, pushAnimeStreamCache, pruneAnimeStreamCache, findAnimeStreamCache,
   animeProgressKey, findAnimeHistory,
   loadSearchHistory, saveSearchHistory, pushSearchHistory,
   formatTimeAgo
@@ -515,7 +516,7 @@ import { playWithSystemPlayer } from '../../services/player.js';
 import { imeInput } from '../../services/input.js';
 import { encodeQr, rowRuns } from '../../services/qrcode.js';
 import { APP_VERSION, REPO_URL, checkUpdate, installLocalAmr } from '../../services/updater.js';
-import { KEYS, getString, setString } from '../../services/storage.js';
+import { KEYS, setString } from '../../services/storage.js';
 
 export default {
   data() {
@@ -563,6 +564,7 @@ export default {
       libSub: 'collect',
       collects: [],
       historyRaw: [],
+      animeStreamCache: [],
       mineSub: 'settings',
       rules: [],
       ruleSyncing: false,
@@ -582,6 +584,7 @@ export default {
       detSrcIdx: 0,
       detRoadIdx: 0,
       detMatching: false,
+      detProbing: false,
       detStateText: '',
       detPlayStatusText: '',
       detPlayIsErr: false,
@@ -645,9 +648,7 @@ export default {
       }));
     },
     detCollectType() {
-      const id = Number(this.detAnime && this.detAnime.id);
-      if (!id) return '';
-      const hit = this.collects.find((x) => x.id === id);
+      const hit = findCollect(this.collects, this.detAnime);
       return hit ? hit.collectType : '';
     },
     detCollectLabel() {
@@ -683,6 +684,17 @@ export default {
     st(a, b) {
       return Object.assign({}, a || {}, b || {});
     },
+    sourceChipLabel(s) {
+      if (!s) return '';
+      if (s.available) {
+        const meta = [];
+        if (s.speedText) meta.push(s.speedText);
+        if (s.latencyMs > 0) meta.push(s.latencyMs + 'ms');
+        return meta.length ? (s.label + ' · ' + meta.join(' ')) : s.label;
+      }
+      if (s.probeStatus === 'fail') return s.label + ' (不可用)';
+      return s.label;
+    },
     collectLabel(type) {
       const found = COLLECT_TYPES.find((x) => x.id === type);
       return found ? found.label : '在看';
@@ -697,19 +709,12 @@ export default {
       this.theme = buildTheme(this.settings.themeColor, this.settings.themeMode, this.settings.frostLevel);
       this.collects = await loadCollects();
       this.historyRaw = pruneHistory(await loadHistory(), this.collects);
+      this.animeStreamCache = pruneAnimeStreamCache(await loadAnimeStreamCache(), this.collects);
       this.searchHistory = await loadSearchHistory();
       this.rules = sortRulesByPerformance(await loadRules());
       const qr = encodeQr(REPO_URL);
       if (qr && qr.grid) this.aboutQrRows = rowRuns(qr.grid);
       this.loadCalendar();
-      const probed = await getString(KEYS.ruleProbeDone, '');
-      if (!probed) {
-        this.probeModalTitle = '首次使用，检测可用流';
-        this.probeModalProgress = '正在检测各流可用性、连接延迟与速率…';
-        this.probeModalItems = [];
-        this.showProbeModal = true;
-        setTimeout(() => this.runRuleAvailabilityCheck(false), 250);
-      }
     },
     onSwitchTab(id) {
       this.tab = id;
@@ -946,12 +951,17 @@ export default {
       if (r.downloadUrl) await installLocalAmr(r.downloadUrl);
     },
     onCycleCollect() {
-      if (!this.detAnime || !this.detAnime.id) return;
+      const a = this.detAnime;
+      if (!a || (!(Number(a.id) > 0) && !String(a.nameCn || a.name || '').trim())) return;
       const order = ['', 'watching', 'wish', 'watched', 'on_hold', 'dropped'];
       const cur = this.detCollectType || '';
       const next = order[(order.indexOf(cur) + 1) % order.length];
-      this.collects = upsertCollect(this.collects, this.detAnime, next || 'none');
+      this.collects = upsertCollect(this.collects, a, next || 'none');
       saveCollects(this.collects);
+      this.historyRaw = pruneHistory(this.historyRaw, this.collects);
+      saveHistory(this.historyRaw, this.collects);
+      this.animeStreamCache = pruneAnimeStreamCache(this.animeStreamCache, this.collects);
+      saveAnimeStreamCache(this.animeStreamCache, this.collects);
     },
     syncDetLists() {
       const s = this.detSources[this.detSrcIdx] || null;
@@ -960,14 +970,139 @@ export default {
       const r = roads[this.detRoadIdx] || roads[0] || null;
       this.detEpisodes = (r && Array.isArray(r.episodes)) ? r.episodes : [];
     },
+    restoreCachedDetailSources(anime) {
+      const rec = findAnimeStreamCache(this.animeStreamCache, anime);
+      if (!rec || !Array.isArray(rec.sources) || !rec.sources.length) return null;
+      const ruleMap = {};
+      for (let i = 0; i < this.rules.length; i++) {
+        const r = this.rules[i];
+        if (r && r.name && r.enabled !== false) ruleMap[r.name] = r;
+      }
+      const hydrated = [];
+      for (let i = 0; i < rec.sources.length; i++) {
+        const cs = rec.sources[i];
+        const rule = ruleMap[cs.ruleName];
+        if (!rule || !cs.src) continue;
+        hydrated.push({
+          key: rule.name + '::' + cs.src,
+          label: rule.name,
+          rule: rule,
+          src: cs.src,
+          title: cs.title || '',
+          roads: null,
+          available: !!cs.available,
+          speedKBps: cs.speedKBps || 0,
+          latencyMs: cs.latencyMs || 0,
+          speedText: cs.speedText || '',
+          qualityScore: cs.qualityScore || 0,
+          bestRoadIdx: cs.bestRoadIdx || 0,
+          probeStatus: cs.probeStatus || (cs.available ? 'ok' : 'fail'),
+          probeReason: cs.probeReason || ''
+        });
+      }
+      if (!hydrated.length) return null;
+      const sorted = sortSourcesByQuality(hydrated);
+      // 刷新 LRU 时间戳并按「追番全部 + 最近 10 部」策略回写
+      this.animeStreamCache = pushAnimeStreamCache(this.animeStreamCache, Object.assign({}, rec, { at: Date.now() }), this.collects);
+      saveAnimeStreamCache(this.animeStreamCache, this.collects);
+      return sorted;
+    },
+    saveDetailStreamCache(anime, sources) {
+      if (!anime || !Array.isArray(sources) || !sources.length) return;
+      const aKey = animeProgressKey(anime);
+      if (!aKey) return;
+      const compact = sources.map((s) => ({
+        ruleName: (s.rule && s.rule.name) || s.label,
+        src: s.src,
+        title: s.title || '',
+        available: !!s.available,
+        speedKBps: s.speedKBps || 0,
+        latencyMs: s.latencyMs || 0,
+        speedText: s.speedText || '',
+        qualityScore: s.qualityScore || 0,
+        bestRoadIdx: s.bestRoadIdx || 0,
+        probeStatus: s.probeStatus || (s.available ? 'ok' : 'fail'),
+        probeReason: s.probeReason || ''
+      }));
+      this.animeStreamCache = pushAnimeStreamCache(this.animeStreamCache, {
+        animeKey: aKey,
+        subjectId: Number(anime.id || anime.subjectId) || 0,
+        name: anime.name || anime.nameCn || '',
+        nameCn: anime.nameCn || anime.name || '',
+        sources: compact,
+        at: Date.now()
+      }, this.collects);
+      saveAnimeStreamCache(this.animeStreamCache, this.collects);
+    },
+    async probeAndRankDetailSources(candidates, gen) {
+      if (!Array.isArray(candidates) || !candidates.length) return;
+      this.detProbing = true;
+      this._detUserPickedSrc = false;
+      this.detSources = candidates.slice();
+      this.detSrcIdx = 0;
+      this.detRoadIdx = 0;
+      this.detRoads = [];
+      this.detEpisodes = [];
+      this.detPlayIsErr = false;
+      this.detPlayStatusText = '首次打开，正在检测可用流与测速 (0/' + candidates.length + ')…';
+      this.detStateText = '正在为当前番剧测速，优先展示高带宽低延迟流…';
+
+      const probedMap = {};
+      const res = await probeAnimeSources(candidates, {
+        concurrency: 3,
+        isCancelled: () => this._detGen !== gen,
+        onProgress: (done, total, item) => {
+          if (this._detGen !== gen || !item) return;
+          probedMap[item.key] = item;
+          this.detPlayStatusText = '正在检测可用流与测速 (' + done + '/' + total + ')…';
+          const merged = candidates.map((c) => probedMap[c.key] || c);
+          const ranked = sortSourcesByQuality(merged);
+          this.detSources = ranked;
+          if (!this._detUserPickedSrc && ranked[0] && ranked[0].available && Array.isArray(ranked[0].roads) && ranked[0].roads.length) {
+            this.detSrcIdx = 0;
+            this.detRoadIdx = ranked[0].bestRoadIdx || 0;
+            this.detStateText = '';
+            this.syncDetLists();
+          }
+        }
+      });
+
+      if (this._detGen !== gen) return;
+      this.detProbing = false;
+      if (!res || res.cancelled || !Array.isArray(res.sources) || !res.sources.length) return;
+
+      this.detSources = res.sources;
+      this.saveDetailStreamCache(this.detAnime, res.sources);
+
+      if (res.availableCount > 0) {
+        this.detPlayIsErr = false;
+        const best = res.sources[0];
+        const bestMeta = [best.label, best.speedText, best.latencyMs ? (best.latencyMs + 'ms') : ''].filter(Boolean).join(' · ');
+        this.detPlayStatusText = '测速完成：' + res.availableCount + '/' + res.totalCount + ' 可用 · 优选 ' + bestMeta;
+      } else {
+        this.detPlayIsErr = true;
+        this.detPlayStatusText = '未检测到可用直连流，可手动切换源或点击「重测」';
+      }
+
+      if (!this._detUserPickedSrc) {
+        this.detSrcIdx = 0;
+        this.detRoadIdx = (res.sources[0] && res.sources[0].bestRoadIdx) || 0;
+        await this.ensureSourceChapters(0);
+      }
+    },
     onOpenDetail(anime) {
       if (!anime) return;
+      const gen = (this._detGen || 0) + 1;
+      this._detGen = gen;
+      this._detUserPickedSrc = false;
       this.detAnime = Object.assign({}, anime);
       this.detSources = [];
       this.detRoads = [];
       this.detEpisodes = [];
       this.detSrcIdx = 0;
       this.detRoadIdx = 0;
+      this.detMatching = false;
+      this.detProbing = false;
       this.detPlayStatusText = '';
       this.detPlayIsErr = false;
       this.detResolvingEpIdx = -1;
@@ -980,10 +1115,26 @@ export default {
           }
         });
       }
-      this.onMatchAllRules(false);
+      const cached = this.restoreCachedDetailSources(this.detAnime);
+      if (cached && cached.length) {
+        this.detSources = cached;
+        this.detSrcIdx = 0;
+        this.detRoadIdx = (cached[0] && cached[0].bestRoadIdx) || 0;
+        const best = cached[0];
+        if (best && best.available) {
+          const bestMeta = [best.label, best.speedText, best.latencyMs ? (best.latencyMs + 'ms') : ''].filter(Boolean).join(' · ');
+          this.detPlayStatusText = '已优先加载测速最优流：' + bestMeta;
+        }
+        this.ensureSourceChapters(0);
+        return;
+      }
+      this.onMatchAllRules(false, gen);
     },
     async onOpenRuleHit(hit) {
       if (!hit) return;
+      const gen = (this._detGen || 0) + 1;
+      this._detGen = gen;
+      this._detUserPickedSrc = false;
       const srcs = Array.isArray(hit.sources) && hit.sources.length
         ? hit.sources.map((s) => ({
             key: s.key,
@@ -1015,14 +1166,32 @@ export default {
       this.detSources = srcs;
       this.detSrcIdx = 0;
       this.detRoadIdx = 0;
+      this.detMatching = false;
+      this.detProbing = false;
       this.detPlayStatusText = '';
       this.detPlayIsErr = false;
       this.detResolvingEpIdx = -1;
       this.mode = 'detail';
-      await this.ensureSourceChapters(0);
+      const cached = this.restoreCachedDetailSources(this.detAnime);
+      if (cached && cached.length) {
+        this.detSources = cached;
+        this.detSrcIdx = 0;
+        this.detRoadIdx = (cached[0] && cached[0].bestRoadIdx) || 0;
+        const best = cached[0];
+        if (best && best.available) {
+          const bestMeta = [best.label, best.speedText, best.latencyMs ? (best.latencyMs + 'ms') : ''].filter(Boolean).join(' · ');
+          this.detPlayStatusText = '已优先加载测速最优流：' + bestMeta;
+        }
+        await this.ensureSourceChapters(0);
+        return;
+      }
+      await this.probeAndRankDetailSources(srcs, gen);
     },
     async onResumeHistory(h) {
       if (!h) return;
+      const gen = (this._detGen || 0) + 1;
+      this._detGen = gen;
+      this._detUserPickedSrc = true;
       const rule = this.rules.find((x) => x.name === h.ruleName) || this.rules[0];
       if (!rule) return;
       this.detAnime = {
@@ -1042,6 +1211,8 @@ export default {
       }];
       this.detSrcIdx = 0;
       this.detRoadIdx = h.roadIdx || 0;
+      this.detMatching = false;
+      this.detProbing = false;
       this.detPlayStatusText = '';
       this.detPlayIsErr = false;
       this.mode = 'detail';
@@ -1049,19 +1220,29 @@ export default {
       this.onPlayEpisode(h.epIdx || 0);
     },
     onBackFromDetail() {
+      this._detGen = (this._detGen || 0) + 1;
       this._playGen = (this._playGen || 0) + 1;
+      this.detMatching = false;
+      this.detProbing = false;
       this.detResolvingEpIdx = -1;
       this.detPlayStatusText = '';
       this.mode = 'browse';
     },
     onRematchDetail() {
-      this.onMatchAllRules(true);
+      const gen = (this._detGen || 0) + 1;
+      this._detGen = gen;
+      this.onMatchAllRules(true, gen);
     },
-    async onMatchAllRules(force) {
-      if (this.detMatching && !force) return;
+    async onMatchAllRules(force, genOpt) {
+      if ((this.detMatching || this.detProbing) && !force) return;
+      const gen = genOpt || ((this._detGen || 0) + 1);
+      this._detGen = gen;
       const kw = String((this.detAnime && (this.detAnime.nameCn || this.detAnime.name)) || '').trim();
       if (!kw) return;
       this.detMatching = true;
+      this.detProbing = false;
+      this.detPlayStatusText = '';
+      this.detPlayIsErr = false;
       this.detStateText = '正在各规则源搜索「' + kw + '」…';
       this.detSources = [];
       this.detRoads = [];
@@ -1070,9 +1251,11 @@ export default {
       const hits = [];
       await Promise.all(enabled.map(async (rule) => {
         let res = await searchByRule(rule, kw);
+        if (this._detGen !== gen) return;
         if ((!res || !res.ok || !res.items.length) && this.detAnime.name && this.detAnime.name !== kw) {
           res = await searchByRule(rule, this.detAnime.name);
         }
+        if (this._detGen !== gen) return;
         if (res && res.ok && res.items.length) {
           const top = res.items[0];
           hits.push({
@@ -1085,15 +1268,14 @@ export default {
           });
         }
       }));
+      if (this._detGen !== gen) return;
       this.detMatching = false;
-      this.detSources = hits;
-      this.detSrcIdx = 0;
-      this.detRoadIdx = 0;
       if (!hits.length) {
+        this.detSources = [];
         this.detStateText = '已启用规则源均未搜到该番剧，请到「搜索」页手动搜索或同步规则';
         return;
       }
-      await this.ensureSourceChapters(0);
+      await this.probeAndRankDetailSources(hits, gen);
     },
     async ensureSourceChapters(idx) {
       const s = this.detSources[idx];
@@ -1107,7 +1289,7 @@ export default {
       const r = await fetchChaptersByRule(s.rule, s.src);
       if (r.ok && r.roads.length) {
         s.roads = r.roads;
-        this.detRoadIdx = 0;
+        this.detRoadIdx = Math.min(this.detRoadIdx || 0, r.roads.length - 1);
         this.detStateText = '';
       } else {
         s.roads = [];
@@ -1116,8 +1298,9 @@ export default {
       this.syncDetLists();
     },
     async onPickDetSource(idx) {
+      this._detUserPickedSrc = true;
       this.detSrcIdx = idx;
-      this.detRoadIdx = 0;
+      this.detRoadIdx = (this.detSources[idx] && this.detSources[idx].bestRoadIdx) || 0;
       this.detPlayStatusText = '';
       await this.ensureSourceChapters(idx);
     },

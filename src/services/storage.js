@@ -7,6 +7,7 @@ export const KEYS = {
   ruleProbeDone: 'kazumi_rule_probe_done_v2',
   collects: 'kazumi_collects',
   history: 'kazumi_history',
+  animeStreamCache: 'kazumi_anime_stream_cache',
   searchHistory: 'kazumi_search_history',
   update: 'kazumi_update'
 };

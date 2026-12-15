@@ -753,6 +753,123 @@ static JSValue js_cancel_all(JSContext *ctx, JSValueConst this_val, int argc, JS
     return JS_UNDEFINED;
 }
 
+/* ---------------- A2DP 蓝牙耳机探测（参照 BiliNext player.c + jsapi_player2.c） ---------------- */
+#define BT_LIST_CMD "/usr/bin/bluealsa-aplay -L 2>/dev/null"
+#define BTCTL_PATH "/usr/bin/bluetoothctl"
+#define BT_MAX_DEVS 8
+
+static int bt_dev_is_connected_sink(const char *mac) {
+    char cmd[192];
+    char line[256];
+    FILE *fp;
+    int connected = 0;
+    int sink = 0;
+    if (!mac || !mac[0]) return 0;
+    snprintf(cmd, sizeof(cmd), "%s info '%s' 2>/dev/null", BTCTL_PATH, mac);
+    fp = popen(cmd, "r");
+    if (!fp) return 0;
+    while (fgets(line, sizeof(line), fp)) {
+        if (strstr(line, "Connected: yes")) connected = 1;
+        else if (strstr(line, "Audio Sink")) sink = 1;
+    }
+    pclose(fp);
+    return (connected && sink) ? 1 : 0;
+}
+
+static int detect_bt_pcm_bluez(char *out, int n) {
+    char macs[BT_MAX_DEVS][24];
+    int n_mac = 0;
+    int i;
+    char cmd[192];
+    char line[256];
+    FILE *fp;
+
+    snprintf(cmd, sizeof(cmd), "%s devices 2>/dev/null", BTCTL_PATH);
+    fp = popen(cmd, "r");
+    if (!fp) return -1;
+    while (fgets(line, sizeof(line), fp) && n_mac < BT_MAX_DEVS) {
+        char mac[24];
+        if (strncmp(line, "Device ", 7) != 0) continue;
+        if (sscanf(line + 7, "%23s", mac) != 1) continue;
+        if (strlen(mac) != 17 || mac[2] != ':' || mac[5] != ':') continue;
+        snprintf(macs[n_mac], sizeof(macs[n_mac]), "%s", mac);
+        n_mac++;
+    }
+    pclose(fp);
+
+    for (i = 0; i < n_mac; i++) {
+        if (!bt_dev_is_connected_sink(macs[i])) continue;
+        snprintf(out, (size_t)n, "bluealsa:DEV=%s,PROFILE=a2dp", macs[i]);
+        return 0;
+    }
+    return -1;
+}
+
+static int detect_bt_pcm(char *out, int n) {
+    FILE *fp;
+    char line[256];
+    if (!out || n <= 0) return -1;
+    out[0] = '\0';
+    fp = popen(BT_LIST_CMD, "r");
+    if (fp) {
+        while (fgets(line, sizeof(line), fp)) {
+            char *p = strstr(line, "bluealsa:");
+            if (p) {
+                char *end = p;
+                char cand[256];
+                size_t len;
+                while (*end && *end != ' ' && *end != '\n' && *end != '\r' && *end != '\t') end++;
+                len = (size_t)(end - p);
+                if (len == 0 || len >= sizeof(cand) || (int)len >= n) continue;
+                memcpy(cand, p, len);
+                cand[len] = '\0';
+                if (!strstr(cand, "PROFILE=a2dp") && !strstr(cand, "PROFILE=A2DP")) continue;
+                memcpy(out, cand, len + 1);
+                pclose(fp);
+                return 0;
+            }
+        }
+        pclose(fp);
+    }
+    if (detect_bt_pcm_bluez(out, n) == 0) {
+        return 0;
+    }
+    return -1;
+}
+
+/* btStatus() —— 检测当前是否连接 A2DP 蓝牙耳机，返回 { ok:true, connected, pcm, mac }。 */
+static JSValue js_bt_status(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char pcm[128];
+    char mac[32];
+    int ok;
+    JSValue res;
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+
+    pcm[0] = '\0';
+    mac[0] = '\0';
+    ok = (detect_bt_pcm(pcm, (int)sizeof(pcm)) == 0 && pcm[0] != '\0');
+    if (ok) {
+        const char *dev = strstr(pcm, "DEV=");
+        if (dev) {
+            const char *s = dev + 4;
+            int n = 0;
+            while (s[n] && s[n] != ',' && s[n] != ' ' && n < (int)sizeof(mac) - 1) {
+                mac[n] = s[n];
+                n++;
+            }
+            mac[n] = '\0';
+        }
+    }
+    res = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, res, "ok", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, res, "connected", JS_NewBool(ctx, ok && mac[0] != '\0'));
+    JS_SetPropertyStr(ctx, res, "pcm", JS_NewString(ctx, pcm));
+    JS_SetPropertyStr(ctx, res, "mac", JS_NewString(ctx, mac));
+    return res;
+}
+
 static int httpjson_module_init(JSContext *ctx, JSModuleDef *m) {
     JSValue def = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, def, "postSync", JS_NewCFunction(ctx, js_post_sync, "postSync", 5));
@@ -761,6 +878,7 @@ static int httpjson_module_init(JSContext *ctx, JSModuleDef *m) {
     JS_SetPropertyStr(ctx, def, "takeResult", JS_NewCFunction(ctx, js_take_result, "takeResult", 1));
     JS_SetPropertyStr(ctx, def, "cancelAll", JS_NewCFunction(ctx, js_cancel_all, "cancelAll", 0));
     JS_SetPropertyStr(ctx, def, "getBinary", JS_NewCFunction(ctx, js_get_binary, "getBinary", 3));
+    JS_SetPropertyStr(ctx, def, "btStatus", JS_NewCFunction(ctx, js_bt_status, "btStatus", 0));
     JS_SetModuleExport(ctx, m, "default", def);
     JS_SetModuleExport(ctx, m, "postSync", JS_NewCFunction(ctx, js_post_sync, "postSync", 5));
     JS_SetModuleExport(ctx, m, "startPost", JS_NewCFunction(ctx, js_start_post, "startPost", 4));
@@ -768,6 +886,7 @@ static int httpjson_module_init(JSContext *ctx, JSModuleDef *m) {
     JS_SetModuleExport(ctx, m, "takeResult", JS_NewCFunction(ctx, js_take_result, "takeResult", 1));
     JS_SetModuleExport(ctx, m, "cancelAll", JS_NewCFunction(ctx, js_cancel_all, "cancelAll", 0));
     JS_SetModuleExport(ctx, m, "getBinary", JS_NewCFunction(ctx, js_get_binary, "getBinary", 3));
+    JS_SetModuleExport(ctx, m, "btStatus", JS_NewCFunction(ctx, js_bt_status, "btStatus", 0));
     return 0;
 }
 
@@ -782,6 +901,7 @@ static JSModuleDef *httpjson_module_load(JSContext *ctx, const char *moduleName)
         JS_AddModuleExport(ctx, m, "takeResult");
         JS_AddModuleExport(ctx, m, "cancelAll");
         JS_AddModuleExport(ctx, m, "getBinary");
+        JS_AddModuleExport(ctx, m, "btStatus");
         return m;
     }
     return NULL;

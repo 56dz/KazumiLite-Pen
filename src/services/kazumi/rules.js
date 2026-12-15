@@ -1970,12 +1970,203 @@ export async function probeRuleAvailability(rule, keyword) {
   }
 }
 
+export function computeStreamQualityScore(item) {
+  if (!item || typeof item !== 'object') return 0;
+  const avail = item.available !== undefined ? !!item.available : (item.enabled !== false && (item.speedKBps > 0 || item.latencyMs > 0));
+  if (!avail) return 0;
+  const bw = Math.max(0, Number(item.speedKBps) || 0);
+  const lat = Number(item.latencyMs) > 0 ? Number(item.latencyMs) : 3000;
+  // 带宽占 60 分（对数曲线，3 MB/s 满分），延迟占 40 分（3000ms 为 0 分，越低越高）
+  const bwScore = bw > 0
+    ? Math.min(60, Math.round(60 * Math.log(1 + bw / 100) / Math.log(1 + 3000 / 100)))
+    : 0;
+  const latScore = Math.max(0, Math.min(40, Math.round(40 * (1 - Math.min(lat, 3000) / 3000))));
+  return bwScore + latScore;
+}
+
+export function sortSourcesByQuality(sources) {
+  const out = Array.isArray(sources) ? sources.slice() : [];
+  out.sort((a, b) => {
+    const aa = a && a.available ? 1 : 0;
+    const ba = b && b.available ? 1 : 0;
+    if (aa !== ba) return ba - aa;
+    const aq = (a && a.qualityScore) || computeStreamQualityScore(a);
+    const bq = (b && b.qualityScore) || computeStreamQualityScore(b);
+    if (bq !== aq) return bq - aq;
+    const as = (a && a.speedKBps) || 0;
+    const bs = (b && b.speedKBps) || 0;
+    if (bs !== as) return bs - as;
+    const al = (a && a.latencyMs > 0) ? a.latencyMs : 999999;
+    const bl = (b && b.latencyMs > 0) ? b.latencyMs : 999999;
+    return al - bl;
+  });
+  return out;
+}
+
+export async function probeAnimeSourceStream(source, opts) {
+  const o = opts || {};
+  const isCancelled = typeof o.isCancelled === 'function' ? o.isCancelled : () => false;
+  if (!source || !source.rule || !source.src) {
+    return Object.assign({}, source || {}, {
+      available: false,
+      probeStatus: 'fail',
+      probeReason: '源信息无效',
+      speedKBps: 0,
+      latencyMs: 0,
+      speedText: '',
+      qualityScore: 0,
+      bestRoadIdx: 0
+    });
+  }
+  const withTimeout = (promise, ms, fallback) => Promise.race([
+    promise,
+    new Promise((resolve) => setTimeout(() => resolve(fallback), ms))
+  ]);
+  const task = (async () => {
+    if (isCancelled()) return null;
+    const t0 = Date.now();
+    let roads = Array.isArray(source.roads) && source.roads.length ? source.roads : null;
+    if (!roads) {
+      const ch = await withTimeout(fetchChaptersByRule(source.rule, source.src), 10000, { ok: false, roads: [], message: '获取选集超时' });
+      if (isCancelled()) return null;
+      if (!ch || !ch.ok || !Array.isArray(ch.roads) || !ch.roads.length) {
+        return Object.assign({}, source, {
+          roads: [],
+          available: false,
+          probeStatus: 'fail',
+          probeReason: (ch && ch.message) || '无选集',
+          speedKBps: 0,
+          latencyMs: 0,
+          speedText: '',
+          qualityScore: 0,
+          bestRoadIdx: 0
+        });
+      }
+      roads = ch.roads;
+    }
+    const maxRoads = Math.min(2, roads.length);
+    let resolvedStream = null;
+    let bestRoadIdx = 0;
+    for (let r = 0; r < maxRoads; r++) {
+      if (isCancelled()) return null;
+      const ep = roads[r] && roads[r].episodes && roads[r].episodes[0];
+      if (!ep || !ep.url) continue;
+      const st = await withTimeout(resolveEpisodeStream(source.rule, ep.url), 14000, { ok: false, url: '', timedOut: true })
+        .catch(() => ({ ok: false, url: '' }));
+      if (st && st.ok && st.url) {
+        resolvedStream = st;
+        bestRoadIdx = r;
+        break;
+      }
+    }
+    if (isCancelled()) return null;
+    if (!resolvedStream || !resolvedStream.ok || !resolvedStream.url) {
+      return Object.assign({}, source, {
+        roads: roads,
+        available: false,
+        probeStatus: 'fail',
+        probeReason: '流不可用',
+        speedKBps: 0,
+        latencyMs: 0,
+        speedText: '',
+        qualityScore: 0,
+        bestRoadIdx: 0
+      });
+    }
+    const spd = await withTimeout(measureStreamSpeed(resolvedStream.url, {
+      'User-Agent': resolvedStream.userAgent || RULE_UA,
+      Referer: resolvedStream.referer || ''
+    }), 8000, { ok: false, speedKBps: 0, latencyMs: Math.max(1, Date.now() - t0), speedText: '' });
+    if (isCancelled()) return null;
+    const speedKBps = (spd && spd.speedKBps) || 0;
+    const latencyMs = (spd && spd.latencyMs) || Math.max(1, Date.now() - t0);
+    const speedText = (spd && spd.speedText) || formatSpeedText(speedKBps);
+    const qualityScore = computeStreamQualityScore({ available: true, speedKBps: speedKBps, latencyMs: latencyMs });
+    const parts = [];
+    if (speedText) parts.push(speedText);
+    if (latencyMs > 0) parts.push(latencyMs + 'ms');
+    return Object.assign({}, source, {
+      roads: roads,
+      available: true,
+      probeStatus: 'ok',
+      probeReason: parts.length ? parts.join(' · ') : '可用',
+      speedKBps: speedKBps,
+      latencyMs: latencyMs,
+      speedText: speedText,
+      qualityScore: qualityScore,
+      bestRoadIdx: bestRoadIdx
+    });
+  })();
+  const timeoutFallback = Object.assign({}, source, {
+    available: false,
+    probeStatus: 'fail',
+    probeReason: '测速超时',
+    speedKBps: 0,
+    latencyMs: 0,
+    speedText: '',
+    qualityScore: 0,
+    bestRoadIdx: 0
+  });
+  try {
+    return await withTimeout(task, 24000, timeoutFallback);
+  } catch (e) {
+    return Object.assign({}, source, {
+      available: false,
+      probeStatus: 'fail',
+      probeReason: '测速异常',
+      speedKBps: 0,
+      latencyMs: 0,
+      speedText: '',
+      qualityScore: 0,
+      bestRoadIdx: 0
+    });
+  }
+}
+
+export async function probeAnimeSources(sources, opts) {
+  const list = Array.isArray(sources) ? sources.slice() : [];
+  const o = opts || {};
+  const onProgress = typeof o.onProgress === 'function' ? o.onProgress : null;
+  const isCancelled = typeof o.isCancelled === 'function' ? o.isCancelled : () => false;
+  const limit = Math.max(1, Math.min(4, Number(o.concurrency) || 3));
+  const out = new Array(list.length);
+  let idx = 0;
+  let doneCount = 0;
+  let availCount = 0;
+
+  async function worker() {
+    while (idx < list.length) {
+      if (isCancelled()) return;
+      const i = idx++;
+      const res = await probeAnimeSourceStream(list[i], { isCancelled: isCancelled });
+      if (isCancelled() || !res) return;
+      out[i] = res;
+      if (res.available) availCount++;
+      doneCount++;
+      if (onProgress) {
+        try { onProgress(doneCount, list.length, res); } catch (e) {}
+      }
+    }
+  }
+
+  const workers = [];
+  for (let w = 0; w < Math.min(limit, list.length); w++) workers.push(worker());
+  await Promise.all(workers);
+  if (isCancelled()) return { cancelled: true, sources: [], availableCount: 0, totalCount: list.length };
+  const valid = out.filter(Boolean);
+  const sorted = sortSourcesByQuality(valid);
+  return { cancelled: false, sources: sorted, availableCount: availCount, totalCount: sorted.length };
+}
+
 export function sortRulesByPerformance(rules) {
   const out = Array.isArray(rules) ? rules.slice() : [];
   out.sort((a, b) => {
     const ae = a && a.enabled !== false ? 1 : 0;
     const be = b && b.enabled !== false ? 1 : 0;
     if (ae !== be) return be - ae;
+    const aq = computeStreamQualityScore(a);
+    const bq = computeStreamQualityScore(b);
+    if (bq !== aq) return bq - aq;
     const as = (a && a.speedKBps) || 0;
     const bs = (b && b.speedKBps) || 0;
     if (bs !== as) return bs - as;

@@ -40,19 +40,70 @@ export function saveSettings(s) {
   return setJson(KEYS.settings, normalizeSettings(s));
 }
 
-// ---- 追番收藏 ----
+// ---- 追番收藏（全部记录，不设上限；支持 Bangumi 番剧与规则直搜番剧） ----
+function buildCollectMatchers(collects) {
+  const ids = {};
+  const keys = {};
+  const titles = {};
+  const cols = Array.isArray(collects) ? collects : [];
+  for (let i = 0; i < cols.length; i++) {
+    const c = cols[i];
+    if (!c) continue;
+    const sid = Number(c.subjectId || c.id) || 0;
+    if (sid > 0) ids[sid] = 1;
+    const ak = String(c.animeKey || '') || animeProgressKey(c);
+    if (ak) keys[ak] = 1;
+    const tk = normalizeAnimeTitleKey(c.nameCn || c.name || '');
+    if (tk) titles[tk] = 1;
+  }
+  return (item) => {
+    if (!item || typeof item !== 'object') return false;
+    const sid = Number(item.subjectId || item.id) || 0;
+    if (sid > 0 && ids[sid]) return true;
+    const ak = String(item.animeKey || '') || animeProgressKey(item);
+    if (ak && keys[ak]) return true;
+    const tk = normalizeAnimeTitleKey(item.nameCn || item.name || '');
+    return !!(tk && titles[tk]);
+  };
+}
+
+export function isSameAnime(a, b) {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const aid = Number(a.subjectId || a.id) || 0;
+  const bid = Number(b.subjectId || b.id) || 0;
+  if (aid > 0 && bid > 0 && aid === bid) return true;
+  const ak = String(a.animeKey || '') || animeProgressKey(a);
+  const bk = String(b.animeKey || '') || animeProgressKey(b);
+  if (ak && bk && ak === bk) return true;
+  const at = normalizeAnimeTitleKey(a.nameCn || a.name || '');
+  const bt = normalizeAnimeTitleKey(b.nameCn || b.name || '');
+  return !!(at && bt && at === bt);
+}
+
 export function normalizeCollects(raw) {
   const arr = Array.isArray(raw) ? raw : [];
   const out = [];
-  const seen = {};
-  for (let i = 0; i < arr.length && out.length < 100; i++) {
+  const seenKeys = {};
+  const seenIds = {};
+  const seenTitles = {};
+  for (let i = 0; i < arr.length; i++) {
     const it = arr[i];
-    if (!it || !it.id || seen[it.id]) continue;
-    seen[it.id] = 1;
+    if (!it || typeof it !== 'object') continue;
+    const sid = Number(it.id || it.subjectId) || 0;
+    const name = String(it.name || it.nameCn || '').trim();
+    const nameCn = String(it.nameCn || it.name || '').trim();
+    const aKey = String(it.animeKey || '') || animeProgressKey({ id: sid, name: name, nameCn: nameCn, key: it.key });
+    if (!aKey) continue;
+    const tk = normalizeAnimeTitleKey(nameCn || name);
+    if (seenKeys[aKey] || (sid > 0 && seenIds[sid]) || (tk && seenTitles[tk])) continue;
+    seenKeys[aKey] = 1;
+    if (sid > 0) seenIds[sid] = 1;
+    if (tk) seenTitles[tk] = 1;
     out.push({
-      id: Number(it.id),
-      name: String(it.name || ''),
-      nameCn: String(it.nameCn || it.name || ''),
+      animeKey: aKey,
+      id: sid,
+      name: name,
+      nameCn: nameCn || name,
       cover: String(it.cover || ''),
       score: Number(it.score) || 0,
       airDate: String(it.airDate || ''),
@@ -63,19 +114,35 @@ export function normalizeCollects(raw) {
   return out;
 }
 
+export function findCollect(list, anime) {
+  if (!anime || !Array.isArray(list) || !list.length) return null;
+  for (let i = 0; i < list.length; i++) {
+    if (isSameAnime(list[i], anime)) return list[i];
+  }
+  return null;
+}
+
 export function upsertCollect(list, anime, collectType) {
   const base = normalizeCollects(list);
-  if (!anime || !anime.id) return base;
-  const filtered = base.filter((x) => x.id !== anime.id);
+  if (!anime || typeof anime !== 'object') return base;
+  const aKey = String(anime.animeKey || '') || animeProgressKey(anime);
+  if (!aKey) return base;
+  const prev = findCollect(base, anime);
+  const filtered = base.filter((x) => !isSameAnime(x, anime));
   if (!collectType || collectType === 'none') return filtered;
+  const sid = Number(anime.id || anime.subjectId) || (prev && prev.id) || 0;
+  const name = String(anime.name || anime.nameCn || (prev && prev.name) || '').trim();
+  const nameCn = String(anime.nameCn || anime.name || (prev && prev.nameCn) || name).trim();
+  const nextKey = sid > 0 ? ('bgm:' + sid) : aKey;
   return [
     {
-      id: Number(anime.id),
-      name: String(anime.name || ''),
-      nameCn: String(anime.nameCn || anime.name || ''),
-      cover: String(anime.cover || ''),
-      score: Number(anime.score) || 0,
-      airDate: String(anime.airDate || ''),
+      animeKey: nextKey,
+      id: sid,
+      name: name,
+      nameCn: nameCn,
+      cover: String(anime.cover || (prev && prev.cover) || ''),
+      score: Number(anime.score) || (prev && prev.score) || 0,
+      airDate: String(anime.airDate || (prev && prev.airDate) || ''),
       collectType: collectType,
       at: Date.now()
     }
@@ -185,26 +252,12 @@ export function normalizeHistory(raw) {
 
 export function pruneHistory(list, collects) {
   const base = normalizeHistory(list);
-  const watchingIds = {};
-  const watchingTitles = {};
-  const cols = Array.isArray(collects) ? collects : [];
-  for (let i = 0; i < cols.length; i++) {
-    const c = cols[i];
-    if (!c || c.collectType !== 'watching') continue;
-    if (Number(c.id) > 0) watchingIds[Number(c.id)] = 1;
-    const tk = normalizeAnimeTitleKey(c.nameCn || c.name || '');
-    if (tk) watchingTitles[tk] = 1;
-  }
-  const isWatching = (item) => {
-    if (item.subjectId > 0 && watchingIds[item.subjectId]) return true;
-    const tk = normalizeAnimeTitleKey(item.nameCn || item.name || '');
-    return !!(tk && watchingTitles[tk]);
-  };
+  const isCollected = buildCollectMatchers(collects);
   const out = [];
   let recentCount = 0;
   for (let i = 0; i < base.length; i++) {
     const it = base[i];
-    if (isWatching(it)) {
+    if (isCollected(it)) {
       out.push(it);
     } else if (recentCount < RECENT_HISTORY_LIMIT) {
       out.push(it);
@@ -290,6 +343,118 @@ export async function loadHistory() {
 export function saveHistory(list, collects) {
   const pruned = collects !== undefined ? pruneHistory(list, collects) : normalizeHistory(list);
   return setJson(KEYS.history, pruned);
+}
+
+// ---- 单部番剧可用流与测速缓存（保留全部追番列表 + 最近 10 部，与观看历史一致） ----
+export const RECENT_STREAM_CACHE_LIMIT = RECENT_HISTORY_LIMIT;
+
+function normalizeCachedSource(s) {
+  if (!s || typeof s !== 'object') return null;
+  const ruleName = String(s.ruleName || s.label || '').trim();
+  const src = String(s.src || '').trim();
+  if (!ruleName || !src) return null;
+  return {
+    ruleName: ruleName,
+    src: src,
+    title: String(s.title || ''),
+    available: !!s.available,
+    speedKBps: Math.max(0, Number(s.speedKBps) || 0),
+    latencyMs: Math.max(0, Number(s.latencyMs) || 0),
+    speedText: String(s.speedText || ''),
+    qualityScore: Math.max(0, Number(s.qualityScore) || 0),
+    bestRoadIdx: Math.max(0, Number(s.bestRoadIdx) || 0),
+    probeStatus: String(s.probeStatus || (s.available ? 'ok' : 'fail')),
+    probeReason: String(s.probeReason || '')
+  };
+}
+
+export function normalizeAnimeStreamCache(raw) {
+  const arr = Array.isArray(raw) ? raw : [];
+  const out = [];
+  const seen = {};
+  for (let i = 0; i < arr.length; i++) {
+    const it = arr[i];
+    if (!it || typeof it !== 'object') continue;
+    const animeKey = String(it.animeKey || '') || animeProgressKey(it);
+    if (!animeKey || seen[animeKey]) continue;
+    const sources = [];
+    const rawSrcs = Array.isArray(it.sources) ? it.sources : [];
+    for (let j = 0; j < rawSrcs.length; j++) {
+      const ns = normalizeCachedSource(rawSrcs[j]);
+      if (ns) sources.push(ns);
+    }
+    if (!sources.length) continue;
+    seen[animeKey] = 1;
+    out.push({
+      animeKey: animeKey,
+      subjectId: Number(it.subjectId || it.id) || 0,
+      name: String(it.name || ''),
+      nameCn: String(it.nameCn || it.name || ''),
+      sources: sources,
+      at: Number(it.at) || 0
+    });
+  }
+  out.sort((a, b) => (b.at || 0) - (a.at || 0));
+  return out;
+}
+
+export function pruneAnimeStreamCache(list, collects) {
+  const base = normalizeAnimeStreamCache(list);
+  const isCollected = buildCollectMatchers(collects);
+  const out = [];
+  let recentCount = 0;
+  for (let i = 0; i < base.length; i++) {
+    const it = base[i];
+    if (isCollected(it)) {
+      out.push(it);
+    } else if (recentCount < RECENT_STREAM_CACHE_LIMIT) {
+      out.push(it);
+      recentCount += 1;
+    }
+  }
+  return out;
+}
+
+export function pushAnimeStreamCache(list, entry, collects) {
+  const base = normalizeAnimeStreamCache(list);
+  if (!entry || typeof entry !== 'object') return pruneAnimeStreamCache(base, collects);
+  const aKey = String(entry.animeKey || '') || animeProgressKey(entry);
+  if (!aKey) return pruneAnimeStreamCache(base, collects);
+  const rawSrcs = Array.isArray(entry.sources) ? entry.sources : [];
+  const sources = [];
+  for (let i = 0; i < rawSrcs.length; i++) {
+    const ns = normalizeCachedSource(rawSrcs[i]);
+    if (ns) sources.push(ns);
+  }
+  if (!sources.length) return pruneAnimeStreamCache(base, collects);
+  const now = Number(entry.at) || Date.now();
+  const rec = {
+    animeKey: aKey,
+    subjectId: Number(entry.subjectId || entry.id) || 0,
+    name: String(entry.name || entry.nameCn || ''),
+    nameCn: String(entry.nameCn || entry.name || ''),
+    sources: sources,
+    at: now
+  };
+  const rest = base.filter((x) => !isSameAnime(x, rec));
+  return pruneAnimeStreamCache([rec].concat(rest), collects);
+}
+
+export function findAnimeStreamCache(list, anime) {
+  if (!anime || !Array.isArray(list) || !list.length) return null;
+  for (let i = 0; i < list.length; i++) {
+    if (isSameAnime(list[i], anime)) return list[i];
+  }
+  return null;
+}
+
+export async function loadAnimeStreamCache() {
+  return normalizeAnimeStreamCache(await getJson(KEYS.animeStreamCache, []));
+}
+
+export function saveAnimeStreamCache(list, collects) {
+  const pruned = collects !== undefined ? pruneAnimeStreamCache(list, collects) : normalizeAnimeStreamCache(list);
+  return setJson(KEYS.animeStreamCache, pruned);
 }
 
 // ---- 搜索历史 ----
