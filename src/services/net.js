@@ -177,16 +177,49 @@ export function jsapiGet(url, opts) {
   });
 }
 
-// 统一 GET：优先 native startGet（不卡 JS、TLS1.2、带状态码与完整响应体），无原生模块时回退 jsapi.http
+function isRetryableNetError(err) {
+  const msg = String((err && err.message) || err || '');
+  return /curl#(?:6|7|28|52|56)\b|NET_TIMEOUT/i.test(msg);
+}
+
+export function formatFriendlyNetError(err, fallback) {
+  const msg = String((err && err.message) || err || '');
+  if (/curl#28\b|NET_TIMEOUT/i.test(msg)) return '网络请求超时，请检查网络后重试';
+  if (/curl#6\b/i.test(msg)) return 'DNS 解析失败，请检查 Wi-Fi 连接';
+  if (/curl#7\b/i.test(msg)) return '无法连接服务器，请稍后重试';
+  if (/curl#(?:52|56)\b/i.test(msg)) return '网络连接中断，请重试';
+  return msg || fallback || '网络请求失败';
+}
+
+function delayMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// 统一 GET：优先 native startGet（不卡 JS、TLS1.2、gzip、带状态码与完整响应体），无原生模块时回退 jsapi.http
 export async function httpGet(url, opts) {
   const o = opts || {};
   const limit = o.timeout || 15000;
+  const retries = o.retries != null ? Math.max(0, Number(o.retries) || 0) : 1;
   const mod = await loadHttpJson();
-  if (mod && typeof mod.startGet === 'function') {
-    const id = mod.startGet(url, headersToLines(o.headers), limit);
-    return pollNativeJob(mod, id, limit);
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      if (mod && typeof mod.startGet === 'function') {
+        const id = mod.startGet(url, headersToLines(o.headers), limit);
+        return await pollNativeJob(mod, id, limit);
+      }
+      return await jsapiGet(url, o);
+    } catch (e) {
+      lastErr = e;
+      if (attempt < retries && isRetryableNetError(e)) {
+        logWarn('[net] retry(' + (attempt + 1) + ') ' + url + ' err=' + ((e && e.message) || e));
+        await delayMs(400 * (attempt + 1));
+        continue;
+      }
+      throw e;
+    }
   }
-  return jsapiGet(url, o);
+  throw lastErr || new Error('NET_FAILED');
 }
 
 export async function httpPost(url, body, opts) {

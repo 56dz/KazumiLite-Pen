@@ -1,6 +1,6 @@
 // 本地收藏（追番）、观看历史、搜索历史与设置持久化（参照 Kazumi CollectType / HistoryModule）
 import { KEYS, getJson, setJson } from '../storage.js';
-import { DM_MODE_DEFAULT, DM_SIZE_DEFAULT } from './danmaku.js';
+import { normalizeAnimeTitleKey } from './rules.js';
 
 export const COLLECT_TYPES = [
   { id: 'watching', label: '在看' },
@@ -10,19 +10,14 @@ export const COLLECT_TYPES = [
   { id: 'dropped', label: '抛弃' }
 ];
 
-export const BUFFER_SEC_OPTIONS = [0, 2, 3, 5, 8, 15];
-
 export const DEFAULT_SETTINGS = {
-  version: 1,
+  version: 2,
   themeColor: 'green',
-  themeMode: 'dark',
+  themeMode: 'oled',
+  frostLevel: 'standard',
   bangumiAccel: 'mirror',
   rulesMirror: 'gitcode',
-  imageAccel: 'mirror',
-  dmMode: DM_MODE_DEFAULT,
-  dmSize: DM_SIZE_DEFAULT,
-  autoNextEp: true,
-  bufferSec: 3
+  imageAccel: 'mirror'
 };
 
 export function normalizeSettings(raw) {
@@ -30,15 +25,10 @@ export function normalizeSettings(raw) {
   if (!raw || typeof raw !== 'object') return base;
   if (typeof raw.themeColor === 'string' && raw.themeColor) base.themeColor = raw.themeColor;
   if (raw.themeMode === 'light' || raw.themeMode === 'oled' || raw.themeMode === 'dark') base.themeMode = raw.themeMode;
+  if (raw.frostLevel === 'light' || raw.frostLevel === 'standard' || raw.frostLevel === 'deep') base.frostLevel = raw.frostLevel;
   if (raw.bangumiAccel === 'direct' || raw.bangumiAccel === 'mirror') base.bangumiAccel = raw.bangumiAccel;
   if (raw.rulesMirror === 'github' || raw.rulesMirror === 'gitcode') base.rulesMirror = raw.rulesMirror;
   if (raw.imageAccel === 'direct' || raw.imageAccel === 'mirror') base.imageAccel = raw.imageAccel;
-  if (raw.dmMode === 'off' || raw.dmMode === 'quarter' || raw.dmMode === 'half' || raw.dmMode === 'full') base.dmMode = raw.dmMode;
-  if (raw.dmSize === 'small' || raw.dmSize === 'mid' || raw.dmSize === 'large') base.dmSize = raw.dmSize;
-  if (typeof raw.autoNextEp === 'boolean') base.autoNextEp = raw.autoNextEp;
-  if (typeof raw.bufferSec === 'number' && isFinite(raw.bufferSec) && raw.bufferSec >= 0 && raw.bufferSec <= 30) {
-    base.bufferSec = Math.round(raw.bufferSec);
-  }
   return base;
 }
 
@@ -100,19 +90,79 @@ export function saveCollects(list) {
   return setJson(KEYS.collects, normalizeCollects(list));
 }
 
-// ---- 观看历史 ----
-export const MAX_HISTORY = 40;
+// ---- 观看历史与播放进度（保留全部「在看」追番 + 最近观看的 10 部番） ----
+export const RECENT_HISTORY_LIMIT = 10;
+export const MAX_EPISODE_MARKS = 16;
+export const RESUME_MIN_MS = 3000;
+export const RESUME_END_MARGIN_MS = 5000;
+
+export function animeProgressKey(anime) {
+  if (!anime || typeof anime !== 'object') return '';
+  const sid = Number(anime.subjectId || anime.id) || 0;
+  if (sid > 0) return 'bgm:' + sid;
+  const titleKey = normalizeAnimeTitleKey(anime.nameCn || anime.name || '');
+  if (titleKey) return 'title:' + titleKey;
+  if (anime.key) return String(anime.key);
+  return '';
+}
+
+function normalizeEpisodeMap(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  const entries = [];
+  const ks = Object.keys(raw);
+  for (let i = 0; i < ks.length; i++) {
+    const k = String(ks[i]);
+    const v = raw[k];
+    if (!v || typeof v !== 'object') continue;
+    entries.push({
+      k: k,
+      positionMs: Math.max(0, Number(v.positionMs) || 0),
+      durationMs: Math.max(0, Number(v.durationMs) || 0),
+      epName: String(v.epName || ''),
+      at: Number(v.at) || 0
+    });
+  }
+  entries.sort((a, b) => b.at - a.at);
+  const out = {};
+  for (let i = 0; i < entries.length && i < MAX_EPISODE_MARKS; i++) {
+    const e = entries[i];
+    out[e.k] = {
+      positionMs: e.positionMs,
+      durationMs: e.durationMs,
+      epName: e.epName,
+      at: e.at
+    };
+  }
+  return out;
+}
 
 export function normalizeHistory(raw) {
   const arr = Array.isArray(raw) ? raw : [];
   const out = [];
   const seen = {};
-  for (let i = 0; i < arr.length && out.length < MAX_HISTORY; i++) {
+  for (let i = 0; i < arr.length; i++) {
     const it = arr[i];
-    if (!it || !it.key || seen[it.key]) continue;
-    seen[it.key] = 1;
+    if (!it) continue;
+    const animeKey = String(it.animeKey || '') || animeProgressKey(it) || String(it.key || '');
+    if (!animeKey || seen[animeKey]) continue;
+    seen[animeKey] = 1;
+    const epIdx = Math.max(0, Number(it.epIdx) || 0);
+    const posMs = Math.max(0, Number(it.positionMs) || 0);
+    const durMs = Math.max(0, Number(it.durationMs) || 0);
+    const at = Number(it.at) || 0;
+    const episodes = normalizeEpisodeMap(it.episodes);
+    const epKey = String(epIdx);
+    if (!episodes[epKey] && (posMs > 0 || it.epName)) {
+      episodes[epKey] = {
+        positionMs: posMs,
+        durationMs: durMs,
+        epName: String(it.epName || ''),
+        at: at
+      };
+    }
     out.push({
-      key: String(it.key),
+      key: String(it.key || animeKey),
+      animeKey: animeKey,
       subjectId: Number(it.subjectId) || 0,
       name: String(it.name || ''),
       nameCn: String(it.nameCn || it.name || ''),
@@ -120,30 +170,126 @@ export function normalizeHistory(raw) {
       ruleName: String(it.ruleName || ''),
       sourceSrc: String(it.sourceSrc || ''),
       roadIdx: Number(it.roadIdx) || 0,
-      epIdx: Number(it.epIdx) || 0,
+      epIdx: epIdx,
       epName: String(it.epName || ''),
       epUrl: String(it.epUrl || ''),
-      positionMs: Math.max(0, Number(it.positionMs) || 0),
-      durationMs: Math.max(0, Number(it.durationMs) || 0),
-      at: Number(it.at) || 0
+      positionMs: posMs,
+      durationMs: durMs,
+      episodes: episodes,
+      at: at
     });
+  }
+  out.sort((a, b) => (b.at || 0) - (a.at || 0));
+  return out;
+}
+
+export function pruneHistory(list, collects) {
+  const base = normalizeHistory(list);
+  const watchingIds = {};
+  const watchingTitles = {};
+  const cols = Array.isArray(collects) ? collects : [];
+  for (let i = 0; i < cols.length; i++) {
+    const c = cols[i];
+    if (!c || c.collectType !== 'watching') continue;
+    if (Number(c.id) > 0) watchingIds[Number(c.id)] = 1;
+    const tk = normalizeAnimeTitleKey(c.nameCn || c.name || '');
+    if (tk) watchingTitles[tk] = 1;
+  }
+  const isWatching = (item) => {
+    if (item.subjectId > 0 && watchingIds[item.subjectId]) return true;
+    const tk = normalizeAnimeTitleKey(item.nameCn || item.name || '');
+    return !!(tk && watchingTitles[tk]);
+  };
+  const out = [];
+  let recentCount = 0;
+  for (let i = 0; i < base.length; i++) {
+    const it = base[i];
+    if (isWatching(it)) {
+      out.push(it);
+    } else if (recentCount < RECENT_HISTORY_LIMIT) {
+      out.push(it);
+      recentCount += 1;
+    }
   }
   return out;
 }
 
-export function pushHistory(list, entry) {
+export function isResumablePosition(positionMs, durationMs) {
+  const pos = Math.max(0, Number(positionMs) || 0);
+  const dur = Math.max(0, Number(durationMs) || 0);
+  if (pos < RESUME_MIN_MS) return false;
+  if (dur > 0 && pos >= dur - RESUME_END_MARGIN_MS) return false;
+  return true;
+}
+
+export function pushHistory(list, entry, collects) {
   const base = normalizeHistory(list);
-  if (!entry || !entry.key) return base;
-  const rest = base.filter((x) => x.key !== entry.key);
-  return normalizeHistory([Object.assign({}, entry, { at: Date.now() })].concat(rest));
+  if (!entry) return pruneHistory(base, collects);
+  const aKey = String(entry.animeKey || '') || animeProgressKey(entry) || String(entry.key || '');
+  if (!aKey) return pruneHistory(base, collects);
+  const now = Date.now();
+  const prev = base.find((x) => x.animeKey === aKey) || null;
+  const epIdx = Math.max(0, Number(entry.epIdx) || 0);
+  const posMs = Math.max(0, Number(entry.positionMs) || 0);
+  const durMs = Math.max(0, Number(entry.durationMs) || 0);
+  const episodes = Object.assign({}, prev && prev.episodes ? prev.episodes : {});
+  episodes[String(epIdx)] = {
+    positionMs: posMs,
+    durationMs: durMs,
+    epName: String(entry.epName || ''),
+    at: now
+  };
+  const merged = Object.assign({}, prev || {}, entry, {
+    key: aKey,
+    animeKey: aKey,
+    subjectId: Number(entry.subjectId) || (prev && prev.subjectId) || 0,
+    cover: entry.cover || (prev && prev.cover) || '',
+    epIdx: epIdx,
+    positionMs: posMs,
+    durationMs: durMs,
+    episodes: normalizeEpisodeMap(episodes),
+    at: now
+  });
+  const rest = base.filter((x) => x.animeKey !== aKey);
+  return pruneHistory([merged].concat(rest), collects);
+}
+
+export function findAnimeHistory(list, anime) {
+  if (!anime || !Array.isArray(list) || !list.length) return null;
+  const sid = Number(anime.subjectId || anime.id) || 0;
+  const titleKey = normalizeAnimeTitleKey(anime.nameCn || anime.name || '');
+  if (sid > 0) {
+    const byId = list.find((x) => x && Number(x.subjectId) === sid);
+    if (byId) return byId;
+  }
+  if (titleKey) {
+    const byTitle = list.find((x) => x && normalizeAnimeTitleKey(x.nameCn || x.name || '') === titleKey);
+    if (byTitle) return byTitle;
+  }
+  return null;
+}
+
+export function findEpisodeResumeMs(list, anime, epIdx) {
+  const h = findAnimeHistory(list, anime);
+  if (!h) return 0;
+  const idx = Math.max(0, Number(epIdx) || 0);
+  const epRec = h.episodes && h.episodes[String(idx)];
+  if (epRec && isResumablePosition(epRec.positionMs, epRec.durationMs)) {
+    return epRec.positionMs;
+  }
+  if (Number(h.epIdx) === idx && isResumablePosition(h.positionMs, h.durationMs)) {
+    return h.positionMs;
+  }
+  return 0;
 }
 
 export async function loadHistory() {
   return normalizeHistory(await getJson(KEYS.history, []));
 }
 
-export function saveHistory(list) {
-  return setJson(KEYS.history, normalizeHistory(list));
+export function saveHistory(list, collects) {
+  const pruned = collects !== undefined ? pruneHistory(list, collects) : normalizeHistory(list);
+  return setJson(KEYS.history, pruned);
 }
 
 // ---- 搜索历史 ----

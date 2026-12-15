@@ -1,11 +1,12 @@
-// 弹性布局（纯函数，Node 可单测）—— 适配词典笔 960x266（X6 Pro）及 936x280（X7 Pro）
+// 弹性布局（纯函数，Node 可单测）—— 适配 X6 Pro / X7 / P5 (960x266) 及 X7 Pro (936x280)
+// 参照 BiliNext layout.js：画布 = 设备视口，留足防换行余量避免 X7 Pro 第 5 列掉行。
 export const BASE = { width: 960, height: 266 };
 
-export const NAV_WIDTH = 76;
+export const NAV_WIDTH = 72;
 export const GRID_GAP = 8;
 export const GRID_PAD_LEFT = 8;
 export const CARD_BASE_W = 166;
-export const CARD_BASE_H = 96; // 约 16:9.3，兼顾封面展示与两行滚动提示
+export const CARD_BASE_H = 96;
 export const CARD_MAX_W = 220;
 export const BACK_W = 44;
 export const BACK_H = 28;
@@ -25,7 +26,8 @@ export function gridColumns(contentWidth) {
 
 export function cardWidth(contentWidth, cols) {
   const n = clamp(round(cols) || 1, 1, 12);
-  const safe = 16;
+  // 留出 14px 防换行安全余量（与 BiliNext 实机验证一致，防止 936px 宽屏第 5 列换行）
+  const safe = 14;
   const fit = Math.floor((Number(contentWidth) - GRID_PAD_LEFT - GRID_GAP * n - safe) / n);
   return Math.max(96, Math.min(CARD_MAX_W, fit));
 }
@@ -39,28 +41,15 @@ export function buildLayout(width, height) {
   const cols = gridColumns(contentW);
   const card = cardWidth(contentW, cols);
   const thumbH = Math.max(40, round((card * CARD_BASE_H) / CARD_BASE_W));
-  const topBarH = clamp(round((34 * H) / BASE.height), 28, 42);
+  const topBarH = clamp(round((36 * H) / BASE.height), 30, 44);
   const bodyH = Math.max(60, H - topBarH);
 
-  // ---------- 详情态（针对 266px 矮宽屏重设计的左右双栏） ----------
-  const detailLeft = clamp(round((278 * W) / BASE.width), 220, 340);
+  // ---------- 详情态（针对矮宽屏的左右双栏） ----------
+  const detailLeft = clamp(round((284 * W) / BASE.width), 224, 340);
   const detailRight = Math.max(240, W - detailLeft);
-  const epCols = clamp(Math.floor((detailRight - 24) / 86), 4, 10);
-  const epBtnW = Math.floor((detailRight - 24 - (epCols - 1) * 6 - 4) / epCols);
-
-  // ---------- 播放态三列（参考 PenBili，中列整高给 KMS overlay 平面） ----------
-  const left = round((213 * W) / BASE.width);
-  const rightMin = round((232 * W) / BASE.width);
-  const midIdeal = round((H * 16) / 9);
-  const mid = clamp(midIdeal, 320, Math.max(320, W - left - rightMin));
-  const right = Math.max(0, W - left - mid);
-  const videoH = Math.max(80, H);
-  const barH = clamp(round((30 * H) / BASE.height), 24, 40);
-  const ctrlH = clamp(round((34 * H) / BASE.height), 28, 44);
-  const btnsH = clamp(round((68 * H) / BASE.height), 38, Math.max(38, H - ctrlH - barH - 60));
-  const infoH = Math.max(60, H - barH - ctrlH - btnsH);
-  const rightTabH = 26;
-  const rightBodyH = Math.max(60, H - rightTabH);
+  const detailHeaderH = clamp(round((40 * H) / BASE.height), 34, 48);
+  const epCols = clamp(Math.floor((detailRight - 24) / 84), 4, 10);
+  const epBtnW = Math.floor((detailRight - 24 - (epCols - 1) * 6 - 8) / epCols);
 
   return {
     width: W,
@@ -79,23 +68,9 @@ export function buildLayout(width, height) {
     detail: {
       left: detailLeft,
       right: detailRight,
+      headerH: detailHeaderH,
       epCols: epCols,
       epBtnW: epBtnW
-    },
-    play: {
-      left: left,
-      mid: mid,
-      right: right,
-      videoW: mid,
-      videoH: videoH,
-      seekH: 0,
-      barH: barH,
-      seekTrackW: Math.max(40, left - 16),
-      ctrlH: ctrlH,
-      infoH: infoH,
-      btnsH: btnsH,
-      rightTabH: rightTabH,
-      rightBodyH: rightBodyH
     }
   };
 }
@@ -122,17 +97,9 @@ export function layoutStyles(L) {
       card: L.grid.card,
       thumbH: L.grid.thumbH,
       cols: L.grid.cols,
-      videoW: L.play.videoW,
-      videoH: L.play.videoH,
-      mid: L.play.mid,
-      left: L.play.left,
-      right: L.play.right,
-      barH: L.play.barH,
-      seekTrackW: L.play.seekTrackW,
-      ctrlH: L.play.ctrlH,
-      rightBodyH: L.play.rightBodyH,
       detailLeft: L.detail.left,
       detailRight: L.detail.right,
+      epCols: L.detail.epCols,
       epBtnW: L.detail.epBtnW
     },
     page: page,
@@ -148,22 +115,8 @@ export function layoutStyles(L) {
     vinfo: { width: px(L.grid.card) },
     detailLeft: { width: px(L.detail.left), height: px(L.height) },
     detailRight: { width: px(L.detail.right), height: px(L.height) },
-    detailRightBody: { width: px(L.detail.right), height: px(Math.max(80, L.height - 40)) },
-    epBtn: { width: px(L.detail.epBtnW) },
-    playLeft: { width: px(L.play.left), height: px(L.height) },
-    playInfo: { width: px(L.play.left), height: px(L.play.infoH) },
-    playBar: { width: px(L.play.left), height: px(L.play.barH) },
-    seekTrack: { width: px(L.play.seekTrackW) },
-    playCtrl: { width: px(L.play.left), height: px(L.play.ctrlH) },
-    playBtns: { width: px(L.play.left), height: px(L.play.btnsH) },
-    playMid: { width: px(L.play.mid), height: px(L.height) },
-    video: { width: px(L.play.videoW), height: px(L.play.videoH) },
-    playRight: { width: px(L.play.right), height: px(L.height) },
-    rightTabs: { width: px(L.play.right), height: px(L.play.rightTabH) },
-    rightBody: { width: px(L.play.right), height: px(L.play.rightBodyH) },
-    rightScroll: { width: px(L.play.right) },
-    rightInner: { width: px(Math.max(120, L.play.right - 16)) },
-    pback: { width: px(BACK_W), height: px(BACK_H) },
-    leftInner: { width: px(Math.max(120, L.play.left - 16)) }
+    detailHeader: { width: px(L.detail.right), height: px(L.detail.headerH) },
+    detailRightBody: { width: px(L.detail.right), height: px(Math.max(80, L.height - L.detail.headerH)) },
+    epBtn: { width: px(L.detail.epBtnW) }
   };
 }

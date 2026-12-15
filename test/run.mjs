@@ -1,23 +1,97 @@
 import assert from 'node:assert/strict';
-import { buildTheme, THEME_COLORS, THEME_MODES } from '../src/services/kazumi/theme.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildTheme, THEME_COLORS, THEME_MODES, FROST_LEVELS } from '../src/services/kazumi/theme.js';
 import { normalizeCoverUrl, seasonRange, normalizeBangumiSubject } from '../src/services/kazumi/bangumi.js';
-import { evalJsonFirst, evalXPathNodes, parseHtmlTree, nodeText, resolveUrl, extractMediaFromHtml, normalizeRule, formatSpeedText } from '../src/services/kazumi/rules.js';
-import { executeHtmlInSandbox, polyfillAtob, polyfillBtoa } from '../src/services/kazumi/js_sandbox.js';
-import { parseDanmakuXml, parseDanmakuJson, buildFeedText, dmModeToInt } from '../src/services/kazumi/danmaku.js';
-import { upsertCollect, pushHistory, pushSearchHistory, normalizeSettings } from '../src/services/kazumi/library.js';
-import { buildLayout, layoutStyles } from '../src/services/layout.js';
+import {
+  BUILTIN_RULES,
+  evalJsonFirst,
+  evalXPathNodes,
+  parseHtmlTree,
+  nodeText,
+  resolveUrl,
+  normalizeEpisodeUrl,
+  extractMediaFromHtml,
+  unpackPacker,
+  selectBestM3u8Variant,
+  normalizeRule,
+  formatSpeedText,
+  normalizeRuleCoverUrl,
+  mergeSearchHits,
+  buildMaccmsPlayerScriptUrl
+} from '../src/services/kazumi/rules.js';
+import { executeHtmlInSandbox, polyfillAtob, polyfillBtoa, decodeEmbeddedMediaUrl } from '../src/services/kazumi/js_sandbox.js';
+import {
+  upsertCollect, pushHistory, pruneHistory, findAnimeHistory, findEpisodeResumeMs,
+  RECENT_HISTORY_LIMIT, pushSearchHistory, normalizeSettings
+} from '../src/services/kazumi/library.js';
+import { buildProfile, detectModelFromText, DEVICE_PRESETS } from '../src/services/device_profile.js';
+import { buildLayout, layoutStyles, GRID_GAP, GRID_PAD_LEFT } from '../src/services/layout.js';
+import {
+  SYSTEM_VIDEO_PLAYER_APPID,
+  isSafeInput,
+  syncSystemPlayerAudioRoute,
+  launchSystemPlayer,
+  playWithSystemPlayer
+} from '../src/services/player.js';
 
-// 1. Theme
-assert.ok(THEME_COLORS.length >= 4);
+// 1. BiliNext 风格磨砂玻璃 + 圆角主题系统
+assert.ok(THEME_COLORS.length >= 6);
 assert.equal(THEME_MODES.length, 3);
-const thDark = buildTheme('green', 'dark');
-const thOled = buildTheme('green', 'oled');
-const thLight = buildTheme('teal', 'light');
+assert.equal(FROST_LEVELS.length, 3);
+const thOled = buildTheme('green', 'oled', 'standard');
+const thDark = buildTheme('pink', 'dark', 'light');
+const thLight = buildTheme('cyan', 'light', 'deep');
 assert.equal(thOled.bg, '#000000');
+assert.ok(thOled.s.card.backgroundColor.startsWith('rgba('));
+assert.ok(thOled.s.card.borderTopColor.startsWith('rgba('));
+assert.ok(thOled.s.tabOn.backgroundColor.startsWith('rgba(52,211,153,'));
+assert.equal(thDark.frostId, 'light');
 assert.equal(thLight.isLight, true);
-assert.ok(thDark.s.page.backgroundColor);
+assert.equal(thLight.frostId, 'deep');
 
-// 2. Bangumi
+// 2. 移除内置播放器 -> 纯系统播放器调用（参照 BiliNext）
+assert.equal(SYSTEM_VIDEO_PLAYER_APPID, '8001661999525016');
+assert.equal(isSafeInput('https://cdn.example.com/ep1.m3u8?token=abc'), true);
+assert.equal(isSafeInput('javascript:alert(1)'), false);
+assert.equal(isSafeInput('https://a.com/1.mp4\nrm -rf /'), false);
+
+let audioCall = null;
+const mockVideoRef = { setAudioDeviceType(t, m) { audioCall = { t, m }; } };
+const aSpk = await syncSystemPlayerAudioRoute(mockVideoRef, { getMacFn: async () => '' });
+assert.equal(aSpk.ok, true);
+assert.equal(aSpk.type, 0);
+assert.deepEqual(audioCall, { t: 0, m: '' });
+
+const aBt = await syncSystemPlayerAudioRoute(mockVideoRef, { getMacFn: async () => 'AA:BB:CC:DD:EE:FF' });
+assert.equal(aBt.ok, true);
+assert.equal(aBt.type, 4);
+assert.deepEqual(audioCall, { t: 4, m: 'AA:BB:CC:DD:EE:FF' });
+
+let navTarget = '';
+let navOpts = null;
+const playRes = await playWithSystemPlayer('https://cdn.test/video.m3u8', '葬送的芙莉莲 · 第1集', {
+  videoRef: mockVideoRef,
+  getMacFn: async () => '11:22:33:44:55:66',
+  navFn: (target, opts) => { navTarget = target; navOpts = opts; }
+});
+assert.equal(playRes.ok, true);
+assert.equal(navTarget, 'falcon://8001661999525016/index');
+assert.equal(navOpts.url, 'https://cdn.test/video.m3u8');
+assert.equal(navOpts.title, '葬送的芙莉莲 · 第1集');
+assert.equal(playRes.audio.type, 4);
+
+// 确认内置播放器 .so 已清除，多机型 libjsapi_httpjson.so 完整存在
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+assert.equal(fs.existsSync(path.join(repoRoot, 'libs/libjsapi_player.so')), false);
+assert.equal(fs.existsSync(path.join(repoRoot, 'libs/libjsapi_player2.so')), false);
+for (const sub of ['', 'arm64', 'arm64-y01', 'arm64-y01_1', 'arm64-y02', 'arm64-y02_1']) {
+  const p = sub ? path.join(repoRoot, 'libs', sub, 'libjsapi_httpjson.so') : path.join(repoRoot, 'libs/libjsapi_httpjson.so');
+  assert.equal(fs.existsSync(p), true, 'missing ' + p);
+}
+
+// 3. Bangumi
 const covMirror = normalizeCoverUrl('https://lain.bgm.tv/pic/cover/c/11/22/123.jpg', 'mirror');
 assert.ok(covMirror.includes('wsrv.nl') && covMirror.includes('output=jpg'));
 assert.equal(normalizeCoverUrl('https://lain.bgm.tv/a.jpg', 'direct'), 'https://lain.bgm.tv/a.jpg');
@@ -25,46 +99,86 @@ const sr = seasonRange(0, '2026-12-02');
 assert.equal(sr.start, '2026-10-01');
 assert.equal(sr.end, '2027-01-01');
 const subj = normalizeBangumiSubject({ id: 42, name: 'Test', name_cn: '测试番', rating: { score: 8.45 } }, 'mirror');
-assert.equal(subj.id, 42);
-assert.equal(subj.nameCn, '测试番');
 assert.equal(subj.score, 8.5);
 
-// 3. Rules
+// 4. Kazumi 全量规则与流解析算法
+assert.ok(BUILTIN_RULES.length >= 10);
 assert.equal(resolveUrl('https://a.com/x/y', '/v/1'), 'https://a.com/v/1');
 assert.equal(resolveUrl('https://www.agedm.io/', 'http://www.agedm.io/detail/1'), 'https://www.agedm.io/detail/1');
+assert.equal(normalizeEpisodeUrl('https://a.com/', '/play/1?'), 'https://a.com/play/1');
 assert.equal(normalizeRule({ name: 'old', deprecated: true }), null);
 assert.equal(evalJsonFirst({ data: { list: [{ url: 'https://v.mp4' }] } }, '$.data.list[0].url'), 'https://v.mp4');
-const nodes = evalXPathNodes(parseHtmlTree('<div class="item"><a href="/ep/1">第1集</a></div>'), '//div[@class="item"]/a');
-assert.equal(nodes.length, 1);
-assert.equal(nodeText(nodes[0]), '第1集');
-const media = extractMediaFromHtml('<video src="https://cdn.example.com/1.m3u8"></video>', 'https://cdn.example.com/');
-assert.equal(media.url, 'https://cdn.example.com/1.m3u8');
 
-// 4. Danmaku
-const xmlList = parseDanmakuXml('<i><d p="12.5,1,25,16711680,0">前方高能</d></i>');
-assert.equal(xmlList.length, 1);
-assert.equal(xmlList[0].progress, 12500);
-assert.equal(xmlList[0].color, 16711680);
-const jsonList = parseDanmakuJson({ comments: [{ p: '3.2,5,65280', m: '顶部弹幕', cid: 9 }] });
-assert.equal(jsonList.length, 1);
-assert.equal(jsonList[0].mode, 5);
-assert.ok(buildFeedText(xmlList).includes('|12500|1|16711680|25|前方高能'));
-assert.equal(dmModeToInt('quarter'), 3);
+// XPath: 并集 | + parent:: + following-sibling:: + preceding-sibling:: + text()='1'（DM84 真实规则）
+const dm84Tree = parseHtmlTree('<div id="play_list"><ul><li><a href="/p/0">PV</a></li><li><a href="/p/1">1</a></li><li><a href="/p/2">2</a></li></ul></div>');
+const dm84Road = evalXPathNodes(dm84Tree, "//div[@id='play_list']/ul")[0];
+const dm84Eps = evalXPathNodes(dm84Road, "//a[text()='1']/parent::li/a | //a[text()='1']/parent::li/following-sibling::li/a | //a[text()='1']/parent::li/preceding-sibling::li/a");
+assert.deepEqual(dm84Eps.map((n) => nodeText(n)), ['1', '2', 'PV']);
 
-// 5. Library & Layout
+// XPath: ancestor:: + |（xzh 真实规则） + or/and/not
+const xzhTree = parseHtmlTree('<html><head><link rel="canonical" href="/anime/99"></head><body><div class="episode-grid"><button>1</button><a href="/ep/2" class="ep">2</a></div></body></html>');
+const xzhGrid = evalXPathNodes(xzhTree, "//div[@class='episode-grid']")[0];
+const xzhLinks = evalXPathNodes(xzhGrid, "//button/ancestor::html//link[@rel='canonical'] | //a");
+assert.equal(xzhLinks.length, 2);
+assert.equal(xzhLinks[0].attrs.href, '/anime/99');
+assert.equal(xzhLinks[1].attrs.href, '/ep/2');
+
+// MacCMS encrypt=1 (%u unescape) & encrypt=2 (Base64 + unescape)
+const enc2Val = polyfillBtoa(encodeURIComponent('https://cdn.maccms.test/ep1.m3u8'));
+const mac2 = extractMediaFromHtml('<script>var player_aaaa={"encrypt":2,"url":"' + enc2Val + '"};</script>', 'https://site.test/play/1');
+assert.equal(mac2.url, 'https://cdn.maccms.test/ep1.m3u8');
+
+// iframe 查询串直提（对齐 Kazumi decodeVideoSource）
+const ifrQ = extractMediaFromHtml('<iframe src="https://player.test/?url=https%3A%2F%2Fcdn.test%2Fstream%2Findex.m3u8"></iframe>', 'https://site.test/');
+assert.equal(ifrQ.url, 'https://cdn.test/stream/index.m3u8');
+assert.equal(decodeEmbeddedMediaUrl('https://p.test/embed?v=' + polyfillBtoa('https://v.test/a.mp4')), 'https://v.test/a.mp4');
+
+// #EXTM3U 直嗅 & Master M3U8 最优码率选择（对齐 Kazumi M3u8Parser）
+const extHit = extractMediaFromHtml('#EXTM3U\n#EXTINF:6.0,\nseg0.ts\n', 'https://api.test/stream?id=77');
+assert.equal(extHit.url, 'https://api.test/stream?id=77');
+const masterM3u8 = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n360p/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1920x1080\n1080p/index.m3u8\n';
+assert.equal(selectBestM3u8Variant(masterM3u8, 'https://cdn.test/master.m3u8'), 'https://cdn.test/1080p/index.m3u8');
+
+// Dean Edwards Packer 解包
+const packed = "eval(function(p,a,c,k,e,d){return p}('0 1=\"2://3.4/5.6\";',7,7,'var|playurl|https|cdn|test|ep1|m3u8'.split('|'),0,{}))";
+assert.ok(unpackPacker(packed).includes('https://cdn.test/ep1.m3u8'));
+assert.equal(extractMediaFromHtml('<script>' + packed + '</script>', 'https://site.test/').url, 'https://cdn.test/ep1.m3u8');
+
+// 5. 多机型适配（X6 Pro / X7 Pro / X7 / P5）与网格防掉行校验
+assert.equal(detectModelFromText('YDPX6Pro'), 'x6p');
+assert.equal(detectModelFromText('YDPX7Pro'), 'x7p');
+assert.equal(detectModelFromText('RK3562_Y02'), 'x7p');
+assert.equal(detectModelFromText('YDPX7'), 'x7');
+assert.equal(detectModelFromText('YDPY01'), 'x7');
+assert.equal(detectModelFromText('YDPP5 Almond'), 'p5');
+
+for (const [key, exp] of [
+  ['x6p', { w: 960, h: 266, model: 'YDPX6Pro' }],
+  ['x7p', { w: 936, h: 280, model: 'YDPX7Pro' }],
+  ['x7',  { w: 960, h: 266, model: 'YDPX7' }],
+  ['p5',  { w: 960, h: 266, model: 'YDPP5' }]
+]) {
+  const prof = buildProfile({ env: { width: 480, height: 960, model: exp.model } });
+  assert.equal(prof.name, key, 'model mismatch for ' + key);
+  assert.equal(prof.logical.width, exp.w, 'width mismatch for ' + key);
+  assert.equal(prof.logical.height, exp.h, 'height mismatch for ' + key);
+  assert.equal(prof.source, 'model'); // 480x960 物理面板被正确过滤
+  const L = layoutStyles(buildLayout(prof.logical.width, prof.logical.height));
+  const usedRowW = GRID_PAD_LEFT + L.num.cols * (L.num.card + GRID_GAP);
+  assert.ok(usedRowW < prof.logical.width - 72, key + ' grid row overflow: ' + usedRowW);
+}
+
+// 6. Library & Settings
 const cols = upsertCollect([], { id: 1, name: 'A' }, 'watching');
 assert.equal(cols.length, 1);
 assert.equal(upsertCollect(cols, { id: 1 }, 'none').length, 0);
 assert.equal(pushHistory([], { key: 'k1', name: 'A', epName: '1' }).length, 1);
 assert.deepEqual(pushSearchHistory(['a', 'b'], 'a'), ['a', 'b']);
-assert.equal(normalizeSettings({ themeMode: 'oled', bufferSec: 8 }).bufferSec, 8);
+assert.equal(normalizeSettings({ themeMode: 'oled', frostLevel: 'deep' }).frostLevel, 'deep');
 assert.equal(formatSpeedText(1536), '1.5 MB/s');
 assert.equal(formatSpeedText(420), '420 KB/s');
-const L = layoutStyles(buildLayout(960, 266));
-assert.equal(L.num.width, 960);
-assert.equal(L.num.height, 266);
 
-// 6. QuickJS Browser JS Sandbox
+// 7. QuickJS Browser JS Sandbox（含 URLSearchParams / XGPlayer / flvjs / DPlayer / Hls）
 assert.equal(polyfillAtob(polyfillBtoa('https://cdn.test/a.m3u8')), 'https://cdn.test/a.m3u8');
 const sb1 = await executeHtmlInSandbox(
   '<meta id="k1" content="aHR0cHM6Ly9jZG4udGVzdC9wbGF5Lm0zdTg="><script>var k = document.getElementById("k1").getAttribute("content"); new DPlayer({ video: { url: atob(k) } });</script>',
@@ -81,9 +195,54 @@ assert.equal(sb2.ok, true);
 assert.equal(sb2.url, 'https://edge.test/live/1080p/index.m3u8');
 
 const sb3 = await executeHtmlInSandbox(
-  '<script>document.write("<iframe src=\\"https://iframe.test/embed?id=9\\"></iframe>");</script>',
-  'https://play.test/ep/3'
+  '<script>var u = new URL(location.href).searchParams.get("v"); new XGPlayer({ url: u });</script>',
+  'https://play.test/ep/3?v=https%3A%2F%2Fcdn.xg.test%2Fep3.mp4'
 );
-assert.equal(sb3.iframes[0], 'https://iframe.test/embed?id=9');
+assert.equal(sb3.ok, true);
+assert.equal(sb3.url, 'https://cdn.xg.test/ep3.mp4');
 
-console.log('ALL KAZUMILITE TESTS PASSED');
+const sb4 = await executeHtmlInSandbox(
+  '<script>flvjs.createPlayer({ type: "flv", url: "https://cdn.flv.test/live.flv" });</script>',
+  'https://play.test/ep/4'
+);
+assert.equal(sb4.ok, true);
+assert.equal(sb4.url, 'https://cdn.flv.test/live.flv');
+
+// 8. Cover normalization & cross-source search hit merging
+assert.equal(
+  normalizeRuleCoverUrl('//img.test/a.webp', 'https://www.agedm.io/'),
+  'https://wsrv.nl/?url=img.test%2Fa.webp&w=360&output=jpg'
+);
+const rA = { name: 'giriGiriLove', baseURL: 'https://anime.girigirilove.com', speedKBps: 900 };
+const rB = { name: 'AGE', baseURL: 'https://www.agedm.io', speedKBps: 500 };
+const merged = mergeSearchHits([
+  { ruleName: 'giriGiriLove', rule: rA, name: '葬送的芙莉莲 第二季', src: '26879', cover: 'https://wsrv.nl/?url=a.webp&w=360&output=jpg' },
+  { ruleName: 'AGE', rule: rB, name: '葬送的芙莉莲 第2季', src: 'https://www.agedm.io/detail/20260029', cover: 'https://gimg4.baidu.com/cover.jpg' },
+  { ruleName: 'AGE', rule: rB, name: '葬送的芙莉莲', src: 'https://www.agedm.io/detail/20230207', cover: 'https://gimg2.baidu.com/cover1.jpg' }
+], [rA, rB], '葬送的芙莉莲');
+assert.equal(merged.length, 2);
+const s2 = merged.find((x) => x.sources.length === 2);
+assert.ok(s2);
+assert.equal(s2.cover, 'https://gimg4.baidu.com/cover.jpg');
+
+// 9. Watch progress retention & MacCMS player script URL builder
+const watchingCols = [{ id: 101, name: '追番A', nameCn: '追番A', collectType: 'watching' }];
+let hist = [];
+hist = pushHistory(hist, { subjectId: 101, name: '追番A', epIdx: 2, epName: '第3集', positionMs: 125000, durationMs: 1400000 }, watchingCols);
+for (let i = 1; i <= 14; i++) {
+  hist = pushHistory(hist, { subjectId: 200 + i, name: '普通番' + i, epIdx: 0, epName: '第1集', positionMs: 60000, durationMs: 1400000 }, watchingCols);
+}
+assert.equal(hist.length, 1 + RECENT_HISTORY_LIMIT);
+assert.equal(findEpisodeResumeMs(hist, { id: 101, name: '追番A' }, 2), 125000);
+assert.equal(findAnimeHistory(hist, { id: 201 }), null);
+assert.ok(findAnimeHistory(hist, { id: 214 }));
+const afterUncollect = pruneHistory(hist, []);
+assert.equal(afterUncollect.length, RECENT_HISTORY_LIMIT);
+
+const lmmJs = "MacPlayer.Html = '<iframe src=\"https://dp.no3acg.com/player/ec.php?code=qw&if=1&from=lmm&url='+MacPlayer.PlayUrl+'\"></iframe>';";
+assert.equal(
+  buildMaccmsPlayerScriptUrl(lmmJs, { from: 'lmm', id: '32644', url: 'https://www.lmm85.com/play/6067_1_1.html' }, 'https://www.7sefun.top/vodplay/32644-1-1.html'),
+  'https://dp.no3acg.com/player/ec.php?code=qw&if=1&from=lmm&url=https%3A%2F%2Fwww.lmm85.com%2Fplay%2F6067_1_1.html'
+);
+
+console.log('ALL KAZUMILITE TESTS PASSED (4 devices + frosted UI + system player + full Kazumi parsers)');

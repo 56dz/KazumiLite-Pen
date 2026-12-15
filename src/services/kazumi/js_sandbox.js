@@ -1,14 +1,15 @@
-// QuickJS 轻量浏览器 JS 沙箱（适配无 WebView 的 X6 Pro Falcon 运行时）
-// 在 QuickJS 中模拟 window / document / location / navigator / atob / btoa /
-// XMLHttpRequest / fetch / Artplayer / DPlayer / Hls / video / iframe 等基础环境，
-// 执行播放页与解析 iframe 中的加密/混淆脚本，捕获真实 .m3u8 / .mp4 视频流地址。
+// QuickJS 轻量浏览器 JS 沙箱（适配无 WebView 的词典笔 Falcon 运行时）
+// 在 QuickJS 中模拟 window / document / location / URL / URLSearchParams / navigator /
+// atob / btoa / XMLHttpRequest / fetch / Artplayer / DPlayer / Hls / XGPlayer / flvjs /
+// mpegts / video / iframe 等基础环境，执行播放页与解析 iframe 中的加密/混淆脚本，
+// 捕获真实 .m3u8 / .mp4 视频流地址及 #EXTM3U 响应内容（对齐 Kazumi blobParser）。
 import { httpGet, httpPost } from '../net.js';
 import { logWarn } from '../storage.js';
 
 const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const SKIP_SCRIPT_RE = /(?:jquery(?:\.min)?\.js|artplayer|hls\.min|hls\.js|dplayer|flv\.min|mpegts|dash\.all|video\.min|plyr|bootstrap|hm\.baidu|cnzz|googletagmanager|google-analytics|clarity\.ms|ads\.js)/i;
-const MEDIA_URL_RE = /^https?:\/\/[^"'<>\\\s?#]+\.(?:m3u8|mp4|flv|webm)(?:$|\?|#)/i;
-const MEDIA_SCAN_RE = /https?:\/\/[^"'<>\\\s?#]+\.(?:m3u8|mp4|flv)(?:\?[^"'<>\\\s]*)?/gi;
+const MEDIA_URL_RE = /^https?:\/\/[^"'<>\\\s?#]+\.(?:m3u8|mp4|flv|webm|mpd)(?:$|\?|#)/i;
+const MEDIA_SCAN_RE = /https?:\/\/[^"'<>\\\s?#]+\.(?:m3u8|mp4|flv|mpd)(?:\?[^"'<>\\\s]*)?/gi;
 const SCRIPT_CACHE = {};
 const SCRIPT_CACHE_KEYS = [];
 const SCRIPT_INFLIGHT = {};
@@ -38,7 +39,7 @@ function putCachedScript(url, body) {
   if (!url || !body) return;
   if (!Object.prototype.hasOwnProperty.call(SCRIPT_CACHE, url)) {
     SCRIPT_CACHE_KEYS.push(url);
-    if (SCRIPT_CACHE_KEYS.length > 12) {
+    if (SCRIPT_CACHE_KEYS.length > 16) {
       const oldest = SCRIPT_CACHE_KEYS.shift();
       delete SCRIPT_CACHE[oldest];
     }
@@ -74,7 +75,7 @@ async function fetchScriptWithCache(url, headers) {
 }
 
 export function polyfillAtob(str) {
-  const s = String(str || '').replace(/[\r\n\s=]+/g, '');
+  const s = String(str || '').replace(/-/g, '+').replace(/_/g, '/').replace(/[\r\n\s=]+/g, '');
   let out = '';
   let buf = 0;
   let bits = 0;
@@ -148,9 +149,89 @@ function resolveAbsUrl(baseUrl, rel) {
 function isPlayableMediaUrl(u) {
   const s = String(u || '').trim();
   if (!MEDIA_URL_RE.test(s)) return false;
-  if (/\.(?:jpg|jpeg|png|gif|webp|svg|css|js)(?:$|\?)/i.test(s)) return false;
+  if (/\.(?:jpg|jpeg|png|gif|webp|svg|css|js|ico|woff2?|ttf)(?:$|\?)/i.test(s)) return false;
   return true;
 }
+
+// 参照 Kazumi decodeVideoSource：从 iframe / 跳转 URL 的查询参数中提取内嵌流地址
+export function decodeEmbeddedMediaUrl(rawUrl) {
+  let s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (isPlayableMediaUrl(s)) return s;
+  for (let round = 0; round < 2; round++) {
+    try {
+      const dec = decodeURIComponent(s);
+      if (dec === s) break;
+      s = dec;
+    } catch (e) {
+      break;
+    }
+    const m = /(?:^|[?&])(?:url|v|vid|play|src|link|stream|m3u8)=(https?:\/\/[^&#\s]+)/i.exec(s);
+    if (m && m[1] && isPlayableMediaUrl(m[1])) return m[1];
+  }
+  const qm = /[?&](?:url|v|vid|play|src|link|stream|m3u8)=([^&#\s]+)/i.exec(String(rawUrl || ''));
+  if (qm && qm[1]) {
+    let val = qm[1];
+    try { val = decodeURIComponent(val); } catch (e) {}
+    if (isPlayableMediaUrl(val)) return val;
+    if (/^aHR0c/i.test(val)) {
+      const b = polyfillAtob(val);
+      if (isPlayableMediaUrl(b)) return b;
+    }
+  }
+  return '';
+}
+
+function makeURLSearchParams(init) {
+  const pairs = [];
+  const raw = String(init || '').replace(/^\?/, '');
+  if (raw) {
+    const parts = raw.split('&');
+    for (let i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      const eq = parts[i].indexOf('=');
+      const k = eq >= 0 ? parts[i].slice(0, eq) : parts[i];
+      const v = eq >= 0 ? parts[i].slice(eq + 1) : '';
+      try {
+        pairs.push([decodeURIComponent(k.replace(/\+/g, ' ')), decodeURIComponent(v.replace(/\+/g, ' '))]);
+      } catch (e) {
+        pairs.push([k, v]);
+      }
+    }
+  }
+  return {
+    get(k) {
+      for (let i = 0; i < pairs.length; i++) if (pairs[i][0] === k) return pairs[i][1];
+      return null;
+    },
+    getAll(k) { return pairs.filter((p) => p[0] === k).map((p) => p[1]); },
+    has(k) { return pairs.some((p) => p[0] === k); },
+    set(k, v) {
+      let set = false;
+      for (let i = pairs.length - 1; i >= 0; i--) {
+        if (pairs[i][0] === k) {
+          if (!set) { pairs[i][1] = String(v); set = true; }
+          else pairs.splice(i, 1);
+        }
+      }
+      if (!set) pairs.push([String(k), String(v)]);
+    },
+    append(k, v) { pairs.push([String(k), String(v)]); },
+    toString() {
+      return pairs.map((p) => encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1])).join('&');
+    }
+  };
+}
+
+function MockURL(input, base) {
+  const abs = base ? resolveAbsUrl(String(base), String(input)) : String(input || '');
+  const parts = parseUrlParts(abs);
+  Object.assign(this, parts);
+  this.searchParams = makeURLSearchParams(parts.search);
+}
+MockURL.prototype.toString = function () { return this.href; };
+MockURL.createObjectURL = function () { return 'blob:sandbox/0'; };
+MockURL.revokeObjectURL = function () {};
 
 function parseAttrs(attrStr) {
   const attrs = {};
@@ -201,6 +282,10 @@ function createBrowserSandbox(html, pageUrl, opts) {
     const u = resolveAbsUrl(pageUrl, raw);
     if (!u || !/^https?:\/\//i.test(u)) return;
     if (/\.(?:jpg|jpeg|png|gif|webp|svg|css|js|ico|woff2?|ttf)(?:$|\?)/i.test(u)) return;
+    const embedded = decodeEmbeddedMediaUrl(u);
+    if (embedded && embedded !== u) {
+      if (captured.urls.indexOf(embedded) < 0) captured.urls.push(embedded);
+    }
     if (fromPlayer) {
       if (/\/dmku\/|guanggao|baidu\.com|about:blank/i.test(u)) return;
       if (captured.urls.indexOf(u) < 0) captured.urls.push(u);
@@ -219,12 +304,14 @@ function createBrowserSandbox(html, pageUrl, opts) {
     const ifr = /<iframe[^>]+src=["']([^"']+)["']/gi;
     while ((m = ifr.exec(s)) !== null) {
       const iu = resolveAbsUrl(pageUrl, m[1]);
+      const emb = decodeEmbeddedMediaUrl(iu);
+      if (emb) captureUrl(emb, true);
       if (/^https?:\/\//i.test(iu) && captured.iframes.indexOf(iu) < 0) captured.iframes.push(iu);
     }
   }
 
   function scanObjectForMedia(obj, depth, fromPlayer) {
-    if (!obj || depth > 4) return;
+    if (!obj || depth > 5) return;
     if (typeof obj === 'string') { captureUrl(obj, fromPlayer); return; }
     if (typeof obj !== 'object') return;
     if (Array.isArray(obj)) {
@@ -235,10 +322,10 @@ function createBrowserSandbox(html, pageUrl, opts) {
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       const v = obj[k];
-      if (fromPlayer && /^(?:url|src|file|source)$/i.test(k) && typeof v === 'string') {
+      if (fromPlayer && /^(?:url|src|file|source|playurl|videoUrl|stream)$/i.test(k) && typeof v === 'string') {
         captureUrl(v, true);
       } else {
-        scanObjectForMedia(v, depth + 1, fromPlayer && /^(?:video|media|source|sources|quality)$/i.test(k));
+        scanObjectForMedia(v, depth + 1, fromPlayer && /^(?:video|media|source|sources|quality|data|config|playlist)$/i.test(k));
       }
     }
   }
@@ -316,7 +403,9 @@ function createBrowserSandbox(html, pageUrl, opts) {
         if (el.tagName === 'VIDEO' || el.tagName === 'SOURCE') captureUrl(_src, true);
         else if (el.tagName === 'IFRAME') {
           const iu = resolveAbsUrl(pageUrl, _src);
-          if (isPlayableMediaUrl(iu)) captureUrl(iu);
+          const emb = decodeEmbeddedMediaUrl(iu);
+          if (emb) captureUrl(emb, true);
+          else if (isPlayableMediaUrl(iu)) captureUrl(iu);
           else if (/^https?:\/\//i.test(iu) && captured.iframes.indexOf(iu) < 0) captured.iframes.push(iu);
         }
       }
@@ -408,8 +497,12 @@ function createBrowserSandbox(html, pageUrl, opts) {
         ? await httpPost(abs, body == null ? '' : body, { headers: hdrs, timeout: 15000 })
         : await httpGet(abs, { headers: hdrs, timeout: 15000 });
       const text = typeof r.body === 'string' ? r.body : (r.body != null ? JSON.stringify(r.body) : '');
+      // 对齐 Kazumi blobParser：若接口响应内容本身就是 #EXTM3U 播放列表，即使 URL 不带 .m3u8 也视为有效 HLS 流
+      if (r.statusCode >= 200 && r.statusCode < 300 && /^\s*#EXTM3U/i.test(text)) {
+        captureUrl(abs, true);
+      }
       if (isPost) {
-        logWarn('[sandbox] POST ' + abs.slice(0, 56) + ' -> ' + (r.statusCode || 0) + ' in ' + (Date.now() - tNet) + 'ms body=' + text.replace(/\s+/g, ' ').slice(0, 72));
+        logWarn('[sandbox] POST ' + abs.slice(0, 56) + ' -> ' + (r.statusCode || 0) + ' in ' + (Date.now() - tNet) + 'ms');
       }
       scanTextForMedia(text);
       return { status: r.statusCode || 200, text: text };
@@ -469,8 +562,11 @@ function createBrowserSandbox(html, pageUrl, opts) {
     scanObjectForMedia(cfg, 0, true);
     return {
       on() { return this; }, off() { return this; }, once() { return this; },
-      play() {}, pause() {}, destroy() {}, switchUrl(u) { captureUrl(u, true); },
-      switchVideo(v) { scanObjectForMedia(v, 0, true); }, video: makeEl('video')
+      play() {}, pause() {}, destroy() {}, load() {}, attachMediaElement() {},
+      switchUrl(u) { captureUrl(u, true); },
+      switchVideo(v) { scanObjectForMedia(v, 0, true); },
+      src(u) { scanObjectForMedia(u, 0, true); return this; },
+      video: makeEl('video')
     };
   }
   function MockHls() {}
@@ -480,6 +576,15 @@ function createBrowserSandbox(html, pageUrl, opts) {
   MockHls.prototype.attachMedia = function () {};
   MockHls.prototype.on = function () {};
   MockHls.prototype.destroy = function () {};
+
+  const mockFlv = {
+    isSupported: () => true,
+    createPlayer(cfg) { return MockPlayer(cfg); }
+  };
+  function MockObserver() {}
+  MockObserver.prototype.observe = function () {};
+  MockObserver.prototype.disconnect = function () {};
+  MockObserver.prototype.unobserve = function () {};
 
   function makeJqObj(sel) {
     const obj = {
@@ -539,7 +644,7 @@ function createBrowserSandbox(html, pageUrl, opts) {
       if (o.dataType === 'json' || /^\s*[\[{]/.test(res.text)) {
         try { parsed = JSON.parse(res.text); } catch (e) {}
       }
-      scanObjectForMedia(parsed, 0);
+      scanObjectForMedia(parsed, 0, true);
       if (typeof o.success === 'function') { try { o.success(parsed, 'success', { status: res.status }); } catch (e) { if (win.__onErr) win.__onErr('ajax_ok', e); } }
       if (typeof o.complete === 'function') { try { o.complete({ status: res.status }, 'success'); } catch (e) {} }
       return parsed;
@@ -577,8 +682,16 @@ function createBrowserSandbox(html, pageUrl, opts) {
   const win = {
     document: doc,
     location: loc,
+    URL: MockURL,
+    URLSearchParams: function (init) { return makeURLSearchParams(init); },
     history: { pushState() {}, replaceState() {}, back() {}, forward() {} },
     getComputedStyle() { return {}; },
+    performance: { now: () => Date.now() },
+    requestAnimationFrame(fn) { return win.setTimeout(fn, 16); },
+    cancelAnimationFrame(t) { clearTimeout(t); },
+    MutationObserver: MockObserver,
+    ResizeObserver: MockObserver,
+    IntersectionObserver: MockObserver,
     $: mockJQuery,
     jQuery: mockJQuery,
     navigator: { userAgent: ua, platform: 'Win32', language: 'zh-CN', languages: ['zh-CN'] },
@@ -600,8 +713,15 @@ function createBrowserSandbox(html, pageUrl, opts) {
     Artplayer: MockPlayer,
     DPlayer: MockPlayer,
     Hls: MockHls,
+    Player: MockPlayer,
+    XGPlayer: MockPlayer,
+    MuiPlayer: MockPlayer,
+    TCPlayer: MockPlayer,
+    LePlayer: MockPlayer,
+    flvjs: mockFlv,
+    mpegts: mockFlv,
     videojs: MockPlayer,
-    jwplayer: () => ({ setup(c) { scanObjectForMedia(c, 0); return this; }, on() { return this; } }),
+    jwplayer: () => ({ setup(c) { scanObjectForMedia(c, 0, true); return this; }, on() { return this; } }),
     Aliplayer: MockPlayer,
     Plyr: MockPlayer,
     ckplayer: MockPlayer,
@@ -646,7 +766,7 @@ export async function executeHtmlInSandbox(html, pageUrl, opts) {
     const sc = scripts[i];
     if (sc.type === 'inline') {
       blocks.push(sc.code);
-    } else if (sc.src && !SKIP_SCRIPT_RE.test(sc.src) && extCount < 6) {
+    } else if (sc.src && !SKIP_SCRIPT_RE.test(sc.src) && extCount < 8) {
       extCount++;
       if (/crypto-js/i.test(sc.src)) {
         if (!CACHED_CRYPTO_JS) {
@@ -665,12 +785,15 @@ export async function executeHtmlInSandbox(html, pageUrl, opts) {
 
   const SB_PARAM_NAMES = [
     'window', 'self', 'top', 'parent', 'frames',
-    'document', 'location', 'navigator', 'screen', 'history',
+    'document', 'location', 'URL', 'URLSearchParams', 'navigator', 'screen', 'history',
+    'performance', 'requestAnimationFrame', 'cancelAnimationFrame',
+    'MutationObserver', 'ResizeObserver', 'IntersectionObserver',
     'localStorage', 'sessionStorage', 'getComputedStyle',
     'innerWidth', 'innerHeight', 'atob', 'btoa',
     'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
     'XMLHttpRequest', 'fetch', '$', 'jQuery',
-    'Artplayer', 'DPlayer', 'Hls', 'videojs', 'jwplayer', 'Aliplayer', 'Plyr', 'ckplayer',
+    'Artplayer', 'DPlayer', 'Hls', 'Player', 'XGPlayer', 'MuiPlayer', 'TCPlayer', 'LePlayer',
+    'flvjs', 'mpegts', 'videojs', 'jwplayer', 'Aliplayer', 'Plyr', 'ckplayer',
     'CryptoJS', 'console', '__onErr'
   ];
   const runInFastScope = (code) => {
@@ -687,7 +810,7 @@ export async function executeHtmlInSandbox(html, pageUrl, opts) {
     const joined = blocks.map((b, idx) => 'try {\n' + b + '\n} catch (__e) { __onErr(' + idx + ', __e); }\n').join('\n');
     try {
       runInFastScope(joined);
-    } catch (e) { /* 语法容错：退回逐块执行 */
+    } catch (e) {
       sb.win.__onErr('join', e);
       for (let i = 0; i < blocks.length; i++) {
         try {
@@ -698,7 +821,6 @@ export async function executeHtmlInSandbox(html, pageUrl, opts) {
     sb._errs = errs;
   }
 
-  // 等待异步 XHR / fetch / setTimeout 产出流地址（有在途请求时最多等 15.5s，捕获到即立刻结束）
   const waitStart = Date.now();
   while (Date.now() - waitStart < 15500) {
     if (sb.captured.urls.length > 0) break;

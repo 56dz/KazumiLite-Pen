@@ -1,5 +1,5 @@
 // Bangumi API & 镜像适配（参照 Predidit/Kazumi lib/request/apis/bangumi_api.dart + bangumi_image_url_rewriter.dart）
-import { httpGetJson, httpPostJson } from '../net.js';
+import { httpGetJson, httpPostJson, formatFriendlyNetError } from '../net.js';
 import { logWarn } from '../storage.js';
 
 export const BANGUMI_MIRROR = 'https://api.kazumi.fyi';
@@ -174,39 +174,53 @@ export async function fetchCalendar(opts) {
   const range = o.season || seasonRange(0);
 
   const tryMirror = async () => {
-    const url = BANGUMI_MIRROR + '/kazumi/v1/calendar/season?start=' +
-      encodeURIComponent(range.start) + '&end=' + encodeURIComponent(range.end);
-    const r = await httpGetJson(url, { headers: bgmHeaders(), timeout: 12000 });
-    if (r.statusCode >= 200 && r.statusCode < 300 && r.data && typeof r.data === 'object') {
-      return { ok: true, days: parseCalendarPayload(r.data, imgAccel), source: 'mirror' };
+    try {
+      const url = BANGUMI_MIRROR + '/kazumi/v1/calendar/season?start=' +
+        encodeURIComponent(range.start) + '&end=' + encodeURIComponent(range.end);
+      const r = await httpGetJson(url, { headers: bgmHeaders(), timeout: 15000, retries: 1 });
+      if (r.statusCode >= 200 && r.statusCode < 300 && r.data && typeof r.data === 'object') {
+        return { ok: true, days: parseCalendarPayload(r.data, imgAccel), source: 'mirror' };
+      }
+      return { ok: false, message: 'HTTP ' + r.statusCode };
+    } catch (e) {
+      logWarn('[bangumi] fetchCalendar mirror error: ' + (e && e.message));
+      return { ok: false, message: formatFriendlyNetError(e, '镜像时间表请求超时') };
     }
-    return { ok: false, message: 'HTTP ' + r.statusCode };
   };
 
   const tryDirect = async () => {
-    const url = BANGUMI_NEXT + '/p1/calendar';
-    const r = await httpGetJson(url, { headers: bgmHeaders(), timeout: 10000 });
-    if (r.statusCode >= 200 && r.statusCode < 300 && r.data && typeof r.data === 'object') {
-      return { ok: true, days: parseCalendarPayload(r.data, imgAccel), source: 'direct' };
+    try {
+      const url = BANGUMI_NEXT + '/p1/calendar';
+      const r = await httpGetJson(url, { headers: bgmHeaders(), timeout: 10000, retries: 0 });
+      if (r.statusCode >= 200 && r.statusCode < 300 && r.data && typeof r.data === 'object') {
+        return { ok: true, days: parseCalendarPayload(r.data, imgAccel), source: 'direct' };
+      }
+      return { ok: false, message: 'HTTP ' + r.statusCode };
+    } catch (e) {
+      logWarn('[bangumi] fetchCalendar direct error: ' + (e && e.message));
+      return { ok: false, message: formatFriendlyNetError(e, '直连时间表请求超时') };
     }
-    return { ok: false, message: 'HTTP ' + r.statusCode };
   };
 
   try {
+    let lastMsg = '';
     if (accel === 'direct') {
       const d = await tryDirect();
       if (d.ok) return d;
+      lastMsg = d.message || lastMsg;
     }
     const m = await tryMirror();
     if (m.ok) return m;
+    lastMsg = m.message || lastMsg;
     if (accel !== 'direct') {
       const d = await tryDirect();
       if (d.ok) return d;
+      if (!lastMsg) lastMsg = d.message || '';
     }
-    return { ok: false, days: [[], [], [], [], [], [], []], message: m.message || '时间表获取失败' };
+    return { ok: false, days: [[], [], [], [], [], [], []], message: lastMsg || '时间表获取失败' };
   } catch (e) {
     logWarn('[bangumi] fetchCalendar error: ' + (e && e.message));
-    return { ok: false, days: [[], [], [], [], [], [], []], message: (e && e.message) || '时间表请求异常' };
+    return { ok: false, days: [[], [], [], [], [], [], []], message: formatFriendlyNetError(e, '时间表请求异常') };
   }
 }
 
@@ -223,7 +237,7 @@ export async function fetchPopular(opts) {
   qs.push('offset=' + offset);
   const url = BANGUMI_MIRROR + '/kazumi/v1/popular/subjects?' + qs.join('&');
   try {
-    const r = await httpGetJson(url, { headers: bgmHeaders(), timeout: 12000 });
+    const r = await httpGetJson(url, { headers: bgmHeaders(), timeout: 15000, retries: 1 });
     if (!(r.statusCode >= 200 && r.statusCode < 300) || !r.data) {
       return { ok: false, items: [], message: 'HTTP ' + r.statusCode };
     }
@@ -236,7 +250,7 @@ export async function fetchPopular(opts) {
     return { ok: true, items: items, noMore: rawList.length < limit };
   } catch (e) {
     logWarn('[bangumi] fetchPopular error: ' + (e && e.message));
-    return { ok: false, items: [], message: (e && e.message) || '推荐番剧请求异常' };
+    return { ok: false, items: [], message: formatFriendlyNetError(e, '推荐番剧请求异常') };
   }
 }
 

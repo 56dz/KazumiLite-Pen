@@ -1,16 +1,19 @@
-// Kazumi 规则引擎与纯 HTTP 视频流提取器（适配无 WebView 的 X6 Pro Falcon 运行时）
-// 支持 KazumiRules 的 api(JSONPath) 与 xpath(HTML) 双模式、在线规则商店同步（GitCode 镜像 / GitHub），
-// 以及从播放页 HTML / API / player_aaaa / iframe 中提取可直连 ffmpeg+MPP 硬解的 .mp4 / .m3u8 地址。
-import { httpGet, httpGetJson, httpPostJson } from '../net.js';
+// Kazumi 全量规则引擎与纯 HTTP/JS 视频流解析器（适配无 WebView 的词典笔 Falcon 运行时）
+// 对齐 Predidit/Kazumi (ApiRuleStrategy / XPathRuleStrategy / M3u8Parser / decodeVideoSource)：
+//   1) 完整 API 规则引擎：GET/POST + query/form/json body + variables 抽取 + @roadNumber/@episodeNumber + 空 roadsPath
+//   2) 完整 XPath 引擎：| 并集、parent::/ancestor::/following-sibling::/preceding-sibling:: 轴、or/and/not()/text()/position()/last()
+//   3) 全套流提取：MacCMS encrypt 0/1/2 (%u unescape + Base64) + playerconfig/player/<from>.js、iframe 查询串解码、
+//      Packer eval(p,a,c,k,e,d) 解包、#EXTM3U 内容直嗅、Master M3U8 最优码率挑选、QuickJS 沙箱执行
+import { httpGet, httpGetJson, httpPost, httpPostJson, tryParseJson } from '../net.js';
 import { KEYS, getJson, setJson, logWarn } from '../storage.js';
-import { executeHtmlInSandbox } from './js_sandbox.js';
+import { executeHtmlInSandbox, decodeEmbeddedMediaUrl } from './js_sandbox.js';
 
 export const RULES_SHOP_GITCODE = 'https://raw.gitcode.com/gh_mirrors/ka/KazumiRules/raw/main/';
 export const RULES_SHOP_GITHUB = 'https://raw.githubusercontent.com/Predidit/KazumiRules/main/';
 
 const RULE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
 
-// 预置已实测可用的核心规则（源自 Predidit/KazumiRules，用户无需联网更新即可开箱搜索播放）
+// 同步 Predidit/KazumiRules 当前全部非废弃规则，开箱即用
 export const BUILTIN_RULES = [
   {
     api: '9',
@@ -49,28 +52,12 @@ export const BUILTIN_RULES = [
       danmakuPath: '$.info.vod_pic_screenshot',
       roadSeparator: '$$$',
       episodeSeparator: '#',
-      fieldSeparator: '$'
+      fieldSeparator: '$',
+      episodePage: {
+        url: 'https://pl.girigirilove.com/addons/aplyer/atom.php',
+        query: { key: '0', url: '@episodeUrl' }
+      }
     }
-  },
-  {
-    api: '5',
-    type: 'anime',
-    name: 'MXdm',
-    version: '2.4',
-    enabled: true,
-    muliSources: true,
-    useNativePlayer: true,
-    userAgent: '',
-    baseURL: 'https://www.dcc3.com',
-    searchURL: 'https://www.dcc3.com/search/?wd=@keyword',
-    searchMode: 'xpath',
-    chapterMode: 'xpath',
-    searchList: "//div[contains(@class, 'search')]/ul/li",
-    searchName: '//h3/a',
-    searchResult: '//h3/a',
-    chapterRoads: "//div[@class='playlist']/div[@class='row']/ul",
-    chapterResult: '//li/a',
-    referer: 'https://www.dcc3.com/'
   },
   {
     api: '5',
@@ -140,31 +127,204 @@ export const BUILTIN_RULES = [
     referer: 'https://www.7sefun.top/'
   },
   {
-    api: '9',
+    api: '5',
     type: 'anime',
-    name: 'TvTFun',
-    version: '1.3',
-    enabled: false,
+    name: 'DM84',
+    version: '1.5',
+    enabled: true,
     muliSources: true,
     useNativePlayer: true,
     userAgent: '',
-    baseURL: 'https://www.tvtfun.net',
+    baseURL: 'https://dm84.top/',
+    searchURL: 'https://dm84.top/s----------.html?wd=@keyword',
+    searchMode: 'xpath',
+    chapterMode: 'xpath',
+    searchList: "//ul[@class='v_list']/li",
+    searchName: "//a[@class='title']",
+    searchResult: "//a[@class='title']",
+    chapterRoads: "//div[@id='play_list']/ul",
+    chapterResult: "//a[text()='1']/parent::li/a | //a[text()='1']/parent::li/following-sibling::li/a | //a[text()='1']/parent::li/preceding-sibling::li/a | //li/a",
+    referer: 'https://dm84.top/'
+  },
+  {
+    api: '10',
+    type: 'anime',
+    name: 'cyfz',
+    version: '1.1',
+    enabled: true,
+    muliSources: true,
+    useNativePlayer: true,
+    userAgent: '',
+    baseURL: 'https://www.cyfz.org',
+    searchMode: 'api',
+    chapterMode: 'api',
+    searchApiConfig: {
+      request: {
+        method: 'GET',
+        url: 'https://www.cyfz.org/index.php/ajax/suggest',
+        query: { mid: '1', wd: '@keyword', limit: '30' }
+      },
+      listPath: '$.list[*]',
+      namePath: '$.name',
+      sourcePath: '$.id'
+    },
+    chapterApiConfig: {
+      request: {
+        method: 'GET',
+        url: 'https://www.cyfz.org/api.php/app/video_detail',
+        query: { id: '@source' }
+      },
+      format: 'delimited',
+      roadNamesPath: '$.data.vod_play_from',
+      roadEpisodesPath: '$.data.vod_play_url',
+      roadSeparator: '$$$',
+      episodeSeparator: '#',
+      fieldSeparator: '$',
+      episodePage: {
+        url: 'https://www.cyfz.org/vodplay/@source-@episodeNumber-@roadNumber.html',
+        query: {}
+      }
+    },
+    referer: 'https://www.cyfz.org/'
+  },
+  {
+    api: '5',
+    type: 'anime',
+    name: 'Fantuan',
+    version: '3.0',
+    enabled: true,
+    muliSources: true,
+    useNativePlayer: true,
+    userAgent: '',
+    baseURL: 'https://acgfta.com/',
+    searchURL: 'https://acgfta.com/anime/search?q=@keyword',
+    searchMode: 'xpath',
+    chapterMode: 'xpath',
+    searchList: "//div[contains(@class,'ft-poster')]",
+    searchName: '//a',
+    searchResult: '//a',
+    chapterRoads: "//div[contains(@class,'ft-ep-pane')]",
+    chapterResult: '//a',
+    referer: 'https://acgfta.com/'
+  },
+  {
+    api: '9',
+    type: 'anime',
+    name: 'mgnacg',
+    version: '1.2',
+    enabled: true,
+    muliSources: true,
+    useNativePlayer: true,
+    userAgent: '',
+    baseURL: 'https://www.mgnacg.com/media/',
     searchMode: 'api',
     chapterMode: 'xpath',
     searchApiConfig: {
       request: {
         method: 'GET',
-        url: 'https://www.tvtfun.net/api/client/anime',
-        query: { keyword: '@keyword', page: '1', pageSize: '24' }
+        url: 'https://www.mgnacg.com/index.php/ajax/suggest',
+        query: { mid: '1', wd: '@keyword' }
       },
-      listPath: '$.data.items[*]',
+      listPath: '$.list[*]',
       namePath: '$.name',
-      sourcePath: '$.slug',
-      sourceTemplate: 'https://www.tvtfun.net/watch/@source/1'
+      sourcePath: '$.id'
     },
-    chapterRoads: "//ol[contains(@class,'tvt-watch-episodes')]",
-    chapterResult: '//li/a',
-    referer: 'https://www.tvtfun.net/'
+    chapterRoads: "//ul[@class='anthology-list-play size']",
+    chapterResult: './/li/a',
+    referer: 'https://www.mgnacg.com/'
+  },
+  {
+    api: '9',
+    type: 'anime',
+    name: 'moonci',
+    version: '1.1',
+    enabled: true,
+    muliSources: true,
+    useNativePlayer: true,
+    userAgent: '',
+    baseURL: 'https://www.moonci.com/',
+    searchMode: 'api',
+    chapterMode: 'xpath',
+    searchApiConfig: {
+      request: {
+        method: 'GET',
+        url: 'https://www.moonci.com/index.php/ajax/suggest',
+        query: { mid: '1', wd: '@keyword' }
+      },
+      listPath: '$.list[*]',
+      namePath: '$.name',
+      sourcePath: '$.id',
+      sourceTemplate: 'https://www.moonci.com/anime/@source.html'
+    },
+    chapterRoads: "//div[contains(@class, 'hl-play-source')]//ul[contains(@class, 'hl-plays-list')]",
+    chapterResult: ".//a[contains(@href, '/play/')]",
+    referer: 'https://www.moonci.com/'
+  },
+  {
+    api: '10',
+    type: 'anime',
+    name: 'xzh',
+    version: '1.0',
+    enabled: true,
+    muliSources: true,
+    useNativePlayer: true,
+    userAgent: '',
+    baseURL: 'https://xzhacg.com',
+    searchURL: 'https://xzhacg.com/search/@keyword/',
+    searchMode: 'xpath',
+    chapterMode: 'xpath',
+    searchList: "//div[@class='uk-animation-slide-bottom-small']",
+    searchName: '//h3',
+    searchResult: '//a',
+    chapterRoads: "//div[@class='episode-grid']",
+    chapterResult: "//button/ancestor::html//link[@rel='canonical'] | //a",
+    referer: 'https://xzhacg.com/'
+  },
+  {
+    api: '10',
+    type: 'anime',
+    name: 'zakoway',
+    version: '1.2',
+    enabled: true,
+    muliSources: false,
+    useNativePlayer: true,
+    userAgent: '',
+    baseURL: 'https://zakoway.com',
+    searchMode: 'api',
+    chapterMode: 'api',
+    searchApiConfig: {
+      request: {
+        method: 'POST',
+        url: 'https://api.bgmapi.com/v0/search/subjects',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        query: { limit: 30 },
+        bodyType: 'json',
+        body: { keyword: '@keyword', sort: 'match', filter: { type: [2] } }
+      },
+      listPath: '$.data[*]',
+      namePath: '$.name_cn',
+      sourcePath: '$.id',
+      sourceTemplate: ''
+    },
+    chapterApiConfig: {
+      request: {
+        method: 'GET',
+        url: 'https://api.bgmapi.com/v0/episodes',
+        headers: { Accept: 'application/json' },
+        query: { subject_id: '@source', type: 0, limit: 1000 }
+      },
+      format: 'nested',
+      roadsPath: '',
+      roadNamePath: '',
+      episodesPath: '$.data[*]',
+      episodeNamePath: '$.sort',
+      episodeUrlPath: '$.sort',
+      episodePage: {
+        url: 'https://zakoway.com/subject/@source',
+        query: { ep: '@episodeUrl' }
+      }
+    },
+    referer: 'https://zakoway.com/'
   }
 ];
 
@@ -178,6 +338,7 @@ export function normalizeRule(raw) {
     enabled: raw.enabled !== false,
     muliSources: raw.muliSources !== false,
     usePost: !!raw.usePost,
+    useLegacyParser: !!raw.useLegacyParser,
     useNativePlayer: raw.useNativePlayer !== false,
     userAgent: String(raw.userAgent || ''),
     baseURL: String(raw.baseURL || raw.baseUrl || ''),
@@ -204,36 +365,28 @@ export async function loadRules() {
   const saved = await getJson(KEYS.rules, null);
   if (Array.isArray(saved) && saved.length > 0) {
     const out = [];
+    const seen = {};
     for (let i = 0; i < saved.length; i++) {
       let r = normalizeRule(saved[i]);
-      if (!r) continue;
-      // 自动迁移旧版 7sefun / giriGiriLove 失效规则（保留用户的开关与测速记录）
-      if (r.name === '7sefun' && (!r.searchName || r.searchName.indexOf('video-by') < 0)) {
-        const fresh = BUILTIN_RULES.find((b) => b.name === '7sefun');
-        if (fresh) {
-          r = normalizeRule(Object.assign({}, fresh, {
-            enabled: r.enabled,
-            probeStatus: r.probeStatus,
-            probeReason: r.probeReason,
-            speedKBps: r.speedKBps,
-            latencyMs: r.latencyMs,
-            speedText: r.speedText
-          }));
-        }
-      } else if (r.name === 'giriGiriLove' && r.searchMode !== 'api') {
-        const fresh = BUILTIN_RULES.find((b) => b.name === 'giriGiriLove');
-        if (fresh) {
-          r = normalizeRule(Object.assign({}, fresh, {
-            enabled: r.enabled,
-            probeStatus: r.probeStatus,
-            probeReason: r.probeReason,
-            speedKBps: r.speedKBps,
-            latencyMs: r.latencyMs,
-            speedText: r.speedText
-          }));
-        }
+      if (!r || seen[r.name]) continue;
+      seen[r.name] = 1;
+      const fresh = BUILTIN_RULES.find((b) => b.name === r.name);
+      if (fresh && fresh.version !== r.version) {
+        r = normalizeRule(Object.assign({}, fresh, {
+          enabled: r.enabled,
+          probeStatus: r.probeStatus,
+          probeReason: r.probeReason,
+          speedKBps: r.speedKBps,
+          latencyMs: r.latencyMs,
+          speedText: r.speedText
+        }));
       }
       out.push(r);
+    }
+    // 补充新增的内置活跃规则
+    for (let i = 0; i < BUILTIN_RULES.length; i++) {
+      const b = BUILTIN_RULES[i];
+      if (!seen[b.name]) out.push(normalizeRule(b));
     }
     if (out.length > 0) return out;
   }
@@ -273,7 +426,7 @@ export async function fetchRuleJson(name, mirrorMode) {
   return { ok: false, message: '规则下载失败(' + r.statusCode + ')' };
 }
 
-// ---------------- URL 拼接与模板替换 ----------------
+// ---------------- URL 拼接与模板替换（对齐 Kazumi episode_url.dart） ----------------
 export function resolveUrl(base, rel) {
   const s = String(rel || '').trim();
   if (!s) return '';
@@ -297,22 +450,37 @@ export function resolveUrl(base, rel) {
   return origin + dir + s;
 }
 
+export function normalizeEpisodeUrl(baseUrl, rawUrl) {
+  let u = resolveUrl(baseUrl, rawUrl);
+  if (!u) return '';
+  u = u.replace(/[?#]$/, '');
+  return u;
+}
+
 function renderTemplate(tpl, vars) {
   let s = String(tpl || '');
   if (!vars) return s;
-  const keys = Object.keys(vars);
+  // 按 key 长度降序替换，防止 @episode 误替换 @episodeNumber / @episodeUrl
+  const keys = Object.keys(vars).sort((a, b) => b.length - a.length);
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
     const token = '@' + k;
+    const val = vars[k] == null ? '' : String(vars[k]);
     while (s.indexOf(token) >= 0) {
-      s = s.replace(token, vars[k] == null ? '' : String(vars[k]));
+      s = s.replace(token, val);
     }
   }
   return s;
 }
 
 function renderDeep(val, vars) {
-  if (typeof val === 'string') return renderTemplate(val, vars);
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (trimmed.charAt(0) === '@' && vars && Object.prototype.hasOwnProperty.call(vars, trimmed.slice(1))) {
+      return vars[trimmed.slice(1)];
+    }
+    return renderTemplate(val, vars);
+  }
   if (Array.isArray(val)) return val.map((x) => renderDeep(x, vars));
   if (val && typeof val === 'object') {
     const out = {};
@@ -325,7 +493,7 @@ function renderDeep(val, vars) {
 
 // ---------------- 受限 JSONPath 求值（支持 $.a.b[*].c 与 $[*]） ----------------
 export function evalJsonPath(doc, expr) {
-  if (!doc || typeof expr !== 'string') return [];
+  if (doc == null || typeof expr !== 'string') return [];
   const e = expr.trim();
   if (!e || e.charAt(0) !== '$') return [];
   if (e === '$') return [doc];
@@ -379,7 +547,7 @@ export function evalJsonFirst(doc, expr) {
   return arr.length > 0 ? arr[0] : null;
 }
 
-// ---------------- 轻量 HTML 树解析 & XPath 子集求值（纯 ES2020） ----------------
+// ---------------- 增强 HTML 树解析 & 完整 XPath 子集求值 ----------------
 export function decodeHtmlEntities(s) {
   return String(s || '')
     .replace(/&amp;/g, '&')
@@ -404,7 +572,7 @@ const VOID_TAGS = {
 };
 
 export function parseHtmlTree(html) {
-  const root = { tag: '#root', attrs: {}, text: '', children: [] };
+  const root = { tag: '#root', attrs: {}, text: '', children: [], parent: null };
   const stack = [root];
   const src = String(html || '');
   let pos = 0;
@@ -413,12 +581,12 @@ export function parseHtmlTree(html) {
     const lt = src.indexOf('<', pos);
     if (lt < 0) {
       const tail = decodeHtmlEntities(src.slice(pos));
-      if (tail) stack[stack.length - 1].children.push({ tag: '#text', text: tail, attrs: {}, children: [] });
+      if (tail) stack[stack.length - 1].children.push({ tag: '#text', text: tail, attrs: {}, children: [], parent: stack[stack.length - 1] });
       break;
     }
     if (lt > pos) {
       const txt = decodeHtmlEntities(src.slice(pos, lt));
-      if (txt) stack[stack.length - 1].children.push({ tag: '#text', text: txt, attrs: {}, children: [] });
+      if (txt) stack[stack.length - 1].children.push({ tag: '#text', text: txt, attrs: {}, children: [], parent: stack[stack.length - 1] });
     }
     if (src.slice(lt, lt + 4) === '<!--') {
       const endC = src.indexOf('-->', lt + 4);
@@ -458,8 +626,9 @@ export function parseHtmlTree(html) {
       const val = am[2] !== undefined ? am[2] : am[3] !== undefined ? am[3] : am[4] !== undefined ? am[4] : '';
       attrs[key] = decodeHtmlEntities(val);
     }
-    const el = { tag: tagName, attrs: attrs, text: '', children: [] };
-    stack[stack.length - 1].children.push(el);
+    const parentEl = stack[stack.length - 1];
+    const el = { tag: tagName, attrs: attrs, text: '', children: [], parent: parentEl };
+    parentEl.children.push(el);
     if (tagName === 'script' || tagName === 'style') {
       if (!selfClose) {
         const endRe = new RegExp('</' + tagName + '\\s*>', 'i');
@@ -493,42 +662,277 @@ export function nodeText(node) {
   return out.replace(/\s+/g, ' ').trim();
 }
 
-function matchPredicates(node, preds, siblingIndex) {
+function collectDescendantsLocal(node, out) {
+  if (!node || !node.children) return;
+  for (let i = 0; i < node.children.length; i++) {
+    const ch = node.children[i];
+    out.push(ch);
+    collectDescendantsLocal(ch, out);
+  }
+}
+
+function isPlaceholderCover(u) {
+  const s = String(u || '').trim();
+  if (!s || s.indexOf('data:image') === 0) return true;
+  if (/(?:spacer|loading|grey\.gif|blank\.gif|default_cover|no_?pic|avatar|logo\.png|favicon\.ico)/i.test(s)) return true;
+  return false;
+}
+
+export function normalizeRuleCoverUrl(rawUrl, baseUrl) {
+  const u = resolveUrl(baseUrl, rawUrl);
+  if (!u || !/^https?:\/\//i.test(u) || isPlaceholderCover(u)) return '';
+  if (/\.webp(?:[?#]|$)/i.test(u)) {
+    const m = /^https?:\/\/([^/]+)(\/[^?#]*)?([?#].*)?$/i.exec(u);
+    if (m) {
+      const src = m[1] + (m[2] || '') + (m[3] || '');
+      return 'https://wsrv.nl/?url=' + encodeURIComponent(src) + '&w=360&output=jpg';
+    }
+  }
+  return u;
+}
+
+function pickImgAttr(attrs) {
+  if (!attrs || typeof attrs !== 'object') return '';
+  const keys = ['data-original', 'data-src', 'data-lazy-src', 'lay-src', 'data-echo', 'data-url', 'src'];
+  for (let i = 0; i < keys.length; i++) {
+    const v = String(attrs[keys[i]] || '').trim();
+    if (v && !isPlaceholderCover(v)) return v;
+  }
+  return '';
+}
+
+function extractCoverFromNode(node, baseUrl) {
+  if (!node || typeof node !== 'object') return '';
+  const all = [node];
+  collectDescendantsLocal(node, all);
+  for (let i = 0; i < all.length; i++) {
+    const el = all[i];
+    if (!el || !el.attrs) continue;
+    if (el.tag === 'img') {
+      const raw = pickImgAttr(el.attrs);
+      const u = normalizeRuleCoverUrl(raw, baseUrl);
+      if (u) return u;
+    }
+  }
+  for (let i = 0; i < all.length; i++) {
+    const el = all[i];
+    if (!el || !el.attrs) continue;
+    const lazy = el.attrs['data-original'] || el.attrs['data-src'] || el.attrs['data-bg'] || '';
+    if (lazy) {
+      const u = normalizeRuleCoverUrl(lazy, baseUrl);
+      if (u) return u;
+    }
+    const style = String(el.attrs.style || '');
+    const bm = /background(?:-image)?\s*:\s*url\(\s*['"]?([^'")]+)['"]?\s*\)/i.exec(style);
+    if (bm && bm[1]) {
+      const u = normalizeRuleCoverUrl(bm[1], baseUrl);
+      if (u) return u;
+    }
+  }
+  return '';
+}
+
+const CN_SEASON_DIGITS = { '一': '1', '二': '2', '三': '3', '四': '4', '五': '5', '六': '6', '七': '7', '八': '8', '九': '9', '十': '10' };
+
+export function normalizeAnimeTitleKey(name) {
+  let s = String(name || '').trim().toLowerCase();
+  if (!s) return '';
+  s = s.replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+  s = s.replace(/[\[\(【（][^\]\)】）]*(?:无修|未删减|bd|1080p|720p|4k|简中|繁中|中字|国语|粤语|日配|生肉|熟肉|高清|全集|更新)[^\]\)】）]*[\]\)】）]/gi, '');
+  s = s.replace(/第([一二三四五六七八九十])([季期部])/g, (_, d, u) => '第' + (CN_SEASON_DIGITS[d] || d) + u);
+  s = s.replace(/season\s*(\d+)/gi, '第$1季');
+  s = s.replace(/[\s\u3000:：!！?？·・—\-_~～,，.。/\\'"`「」『』【】\[\]\(\)（）]+/g, '');
+  return s || String(name || '').trim().toLowerCase();
+}
+
+function isBetterCover(cand, cur) {
+  if (!cand) return false;
+  if (!cur) return true;
+  const candProxied = cand.indexOf('https://wsrv.nl/') === 0;
+  const curProxied = cur.indexOf('https://wsrv.nl/') === 0;
+  if (!candProxied && curProxied) return true;
+  return false;
+}
+
+export function mergeSearchHits(hits, rulesOrder, keyword) {
+  const list = Array.isArray(hits) ? hits : [];
+  const orderMap = {};
+  if (Array.isArray(rulesOrder)) {
+    for (let i = 0; i < rulesOrder.length; i++) {
+      if (rulesOrder[i] && rulesOrder[i].name) orderMap[rulesOrder[i].name] = i;
+    }
+  }
+  const groups = [];
+  const byKey = {};
+  for (let i = 0; i < list.length; i++) {
+    const h = list[i];
+    if (!h || !h.name || !h.src || !h.rule) continue;
+    const key = normalizeAnimeTitleKey(h.name);
+    if (!key) continue;
+    let g = byKey[key];
+    if (!g) {
+      g = {
+        key: key,
+        id: 0,
+        name: h.name,
+        nameCn: h.name,
+        cover: h.cover || '',
+        sources: [],
+        _seenSrc: {}
+      };
+      byKey[key] = g;
+      groups.push(g);
+    } else {
+      if (isBetterCover(h.cover, g.cover)) g.cover = h.cover;
+      if (h.name.length < g.name.length && h.name.length >= 2) {
+        g.name = h.name;
+        g.nameCn = h.name;
+      }
+    }
+    const srcKey = h.ruleName + '::' + h.src;
+    if (!g._seenSrc[srcKey]) {
+      g._seenSrc[srcKey] = 1;
+      g.sources.push({
+        key: srcKey,
+        label: h.ruleName,
+        rule: h.rule,
+        src: h.src,
+        roads: null,
+        speedKBps: (h.rule && h.rule.speedKBps) || 0,
+        latencyMs: (h.rule && h.rule.latencyMs) || 0,
+        speedText: (h.rule && h.rule.speedText) || ''
+      });
+    }
+  }
+
+  const kwKey = normalizeAnimeTitleKey(keyword || '');
+  for (let i = 0; i < groups.length; i++) {
+    const g = groups[i];
+    delete g._seenSrc;
+    g.sources.sort((a, b) => {
+      const oa = orderMap[a.label] !== undefined ? orderMap[a.label] : 999;
+      const ob = orderMap[b.label] !== undefined ? orderMap[b.label] : 999;
+      return oa - ob;
+    });
+  }
+  groups.sort((a, b) => {
+    if (kwKey) {
+      const aExact = a.key === kwKey ? 2 : (a.key.indexOf(kwKey) === 0 ? 1 : 0);
+      const bExact = b.key === kwKey ? 2 : (b.key.indexOf(kwKey) === 0 ? 1 : 0);
+      if (aExact !== bExact) return bExact - aExact;
+    }
+    if (b.sources.length !== a.sources.length) return b.sources.length - a.sources.length;
+    const ac = a.cover ? 1 : 0;
+    const bc = b.cover ? 1 : 0;
+    if (bc !== ac) return bc - ac;
+    return String(a.name).localeCompare(String(b.name));
+  });
+  return groups;
+}
+
+function splitTopLevel(str, delimRe) {
+  const out = [];
+  let quote = '';
+  let paren = 0;
+  let bracket = 0;
+  let start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charAt(i);
+    if (quote) {
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '(') { paren++; continue; }
+    if (ch === ')' && paren > 0) { paren--; continue; }
+    if (ch === '[') { bracket++; continue; }
+    if (ch === ']' && bracket > 0) { bracket--; continue; }
+    if (paren === 0 && bracket === 0) {
+      delimRe.lastIndex = i;
+      const m = delimRe.exec(str);
+      if (m && m.index === i) {
+        out.push(str.slice(start, i));
+        i += m[0].length - 1;
+        start = i + 1;
+      }
+    }
+  }
+  out.push(str.slice(start));
+  return out;
+}
+
+function evalSinglePredicate(node, pred, siblingIndex, siblingTotal) {
+  const p = pred.trim();
+  if (!p) return true;
+
+  // 支持顶层 or / and 逻辑组合
+  const orParts = splitTopLevel(p, /\s+or\s+/gi);
+  if (orParts.length > 1) {
+    return orParts.some((part) => evalSinglePredicate(node, part, siblingIndex, siblingTotal));
+  }
+  const andParts = splitTopLevel(p, /\s+and\s+/gi);
+  if (andParts.length > 1) {
+    return andParts.every((part) => evalSinglePredicate(node, part, siblingIndex, siblingTotal));
+  }
+
+  // 支持 not(...)
+  if (/^not\s*\(([\s\S]+)\)$/i.test(p)) {
+    const inner = p.replace(/^not\s*\(/i, '').slice(0, -1);
+    return !evalSinglePredicate(node, inner, siblingIndex, siblingTotal);
+  }
+
+  // 数字索引 / position() / last()
+  if (/^\d+$/.test(p)) return siblingIndex === parseInt(p, 10);
+  if (p === 'last()') return siblingIndex === siblingTotal;
+  let m = /^position\(\)\s*([=<>!]+)\s*(\d+)$/.exec(p);
+  if (m) {
+    const v = parseInt(m[2], 10);
+    if (m[1] === '=') return siblingIndex === v;
+    if (m[1] === '!=') return siblingIndex !== v;
+    if (m[1] === '>') return siblingIndex > v;
+    if (m[1] === '>=') return siblingIndex >= v;
+    if (m[1] === '<') return siblingIndex < v;
+    if (m[1] === '<=') return siblingIndex <= v;
+  }
+
+  m = /^contains\(@([a-zA-Z0-9_:-]+)\s*,\s*['"]([^'"]*)['"]\)$/.exec(p);
+  if (m) {
+    const av = String((node.attrs && node.attrs[m[1].toLowerCase()]) || '');
+    return av.indexOf(m[2]) >= 0;
+  }
+  m = /^starts-with\(@([a-zA-Z0-9_:-]+)\s*,\s*['"]([^'"]*)['"]\)$/.exec(p);
+  if (m) {
+    const av = String((node.attrs && node.attrs[m[1].toLowerCase()]) || '');
+    return av.indexOf(m[2]) === 0;
+  }
+  m = /^@([a-zA-Z0-9_:-]+)\s*=\s*['"]([^'"]*)['"]$/.exec(p);
+  if (m) {
+    const av = String((node.attrs && node.attrs[m[1].toLowerCase()]) || '');
+    return av === m[2];
+  }
+  m = /^@([a-zA-Z0-9_:-]+)\s*!=\s*['"]([^'"]*)['"]$/.exec(p);
+  if (m) {
+    const av = String((node.attrs && node.attrs[m[1].toLowerCase()]) || '');
+    return av !== m[2];
+  }
+  m = /^@([a-zA-Z0-9_:-]+)$/.exec(p);
+  if (m) {
+    return !!(node.attrs && node.attrs[m[1].toLowerCase()] !== undefined);
+  }
+  m = /^(?:text\(\)|\.|normalize-space\((?:text\(\)|\.)?\))\s*=\s*['"]([^'"]*)['"]$/.exec(p);
+  if (m) {
+    return nodeText(node) === m[1];
+  }
+  m = /^contains\((?:text\(\)|\.|normalize-space\((?:text\(\)|\.)?\))\s*,\s*['"]([^'"]*)['"]\)$/.exec(p);
+  if (m) {
+    return nodeText(node).indexOf(m[1]) >= 0;
+  }
+  return true;
+}
+
+function matchPredicates(node, preds, siblingIndex, siblingTotal) {
   for (let i = 0; i < preds.length; i++) {
-    const p = preds[i].trim();
-    if (!p) continue;
-    if (/^\d+$/.test(p)) {
-      if (siblingIndex !== parseInt(p, 10)) return false;
-      continue;
-    }
-    let m = /^contains\(@([a-zA-Z0-9_-]+)\s*,\s*['"]([^'"]*)['"]\)$/.exec(p);
-    if (m) {
-      const av = String((node.attrs && node.attrs[m[1].toLowerCase()]) || '');
-      if (av.indexOf(m[2]) < 0) return false;
-      continue;
-    }
-    m = /^starts-with\(@([a-zA-Z0-9_-]+)\s*,\s*['"]([^'"]*)['"]\)$/.exec(p);
-    if (m) {
-      const av = String((node.attrs && node.attrs[m[1].toLowerCase()]) || '');
-      if (av.indexOf(m[2]) !== 0) return false;
-      continue;
-    }
-    m = /^@([a-zA-Z0-9_-]+)\s*=\s*['"]([^'"]*)['"]$/.exec(p);
-    if (m) {
-      const av = String((node.attrs && node.attrs[m[1].toLowerCase()]) || '');
-      if (av !== m[2]) return false;
-      continue;
-    }
-    m = /^@([a-zA-Z0-9_-]+)$/.exec(p);
-    if (m) {
-      if (!node.attrs || node.attrs[m[1].toLowerCase()] === undefined) return false;
-      continue;
-    }
-    m = /^contains\(text\(\)\s*,\s*['"]([^'"]*)['"]\)$/.exec(p);
-    if (m) {
-      if (nodeText(node).indexOf(m[1]) < 0) return false;
-      continue;
-    }
+    if (!evalSinglePredicate(node, preds[i], siblingIndex, siblingTotal || siblingIndex)) return false;
   }
   return true;
 }
@@ -537,7 +941,7 @@ function parseXPathStep(stepStr) {
   const preds = [];
   let i = 0;
   while (i < stepStr.length && stepStr.charAt(i) !== '[') i++;
-  const name = stepStr.slice(0, i).trim();
+  const head = stepStr.slice(0, i).trim();
   while (i < stepStr.length) {
     if (stepStr.charAt(i) === '[') {
       let depth = 1;
@@ -553,7 +957,14 @@ function parseXPathStep(stepStr) {
       i++;
     }
   }
-  return { name: name, preds: preds };
+  let explicitAxis = '';
+  let name = head;
+  const axIdx = head.indexOf('::');
+  if (axIdx > 0) {
+    explicitAxis = head.slice(0, axIdx).trim().toLowerCase();
+    name = head.slice(axIdx + 2).trim();
+  }
+  return { explicitAxis: explicitAxis, name: name, preds: preds };
 }
 
 function splitXPathSteps(expr) {
@@ -593,7 +1004,11 @@ function splitXPathSteps(expr) {
     const raw = s.slice(start, i);
     if (raw) {
       const parsed = parseXPathStep(raw);
-      steps.push({ axis: axis, name: parsed.name, preds: parsed.preds });
+      steps.push({
+        axis: parsed.explicitAxis || axis,
+        name: parsed.name,
+        preds: parsed.preds
+      });
     }
   }
   return steps;
@@ -608,15 +1023,79 @@ function collectDescendants(node, out) {
   }
 }
 
-export function evalXPathNodes(rootNode, expr) {
-  if (!rootNode || !expr) return [];
+function evalSingleXPath(rootNode, expr) {
   const steps = splitXPathSteps(expr);
   if (!steps.length) return [];
-  // 注意：若子查询对单个元素传入 '//h3/a'，需要从 rootNode 子树找起
   let current = [rootNode];
   for (let s = 0; s < steps.length; s++) {
     const st = steps[s];
     if (st.axis === 'self' || st.name === '.') continue;
+    if (st.name === '..' || st.axis === 'parent') {
+      const wantTag = st.axis === 'parent' ? st.name.toLowerCase() : '*';
+      const nextP = [];
+      const seenP = new Set();
+      for (let c = 0; c < current.length; c++) {
+        const p = current[c] && current[c].parent;
+        if (!p || p.tag === '#root') continue;
+        if (wantTag !== '*' && p.tag !== wantTag) continue;
+        if (matchPredicates(p, st.preds, 1, 1) && !seenP.has(p)) {
+          seenP.add(p);
+          nextP.push(p);
+        }
+      }
+      current = nextP;
+      continue;
+    }
+    if (st.axis === 'ancestor') {
+      const wantTag = st.name.toLowerCase();
+      const nextA = [];
+      const seenA = new Set();
+      for (let c = 0; c < current.length; c++) {
+        let p = current[c] && current[c].parent;
+        while (p && p.tag !== '#root') {
+          if ((wantTag === '*' || p.tag === wantTag) && matchPredicates(p, st.preds, 1, 1) && !seenA.has(p)) {
+            seenA.add(p);
+            nextA.push(p);
+          }
+          p = p.parent;
+        }
+      }
+      current = nextA;
+      continue;
+    }
+    if (st.axis === 'following-sibling' || st.axis === 'preceding-sibling') {
+      const wantTag = st.name.toLowerCase();
+      const isFollow = st.axis === 'following-sibling';
+      const nextS = [];
+      const seenS = new Set();
+      for (let c = 0; c < current.length; c++) {
+        const node = current[c];
+        const p = node && node.parent;
+        if (!p || !Array.isArray(p.children)) continue;
+        const pos = p.children.indexOf(node);
+        if (pos < 0) continue;
+        const cands = [];
+        if (isFollow) {
+          for (let k = pos + 1; k < p.children.length; k++) {
+            const ch = p.children[k];
+            if (ch.tag !== '#text' && (wantTag === '*' || ch.tag === wantTag)) cands.push(ch);
+          }
+        } else {
+          for (let k = pos - 1; k >= 0; k--) {
+            const ch = p.children[k];
+            if (ch.tag !== '#text' && (wantTag === '*' || ch.tag === wantTag)) cands.push(ch);
+          }
+        }
+        for (let k = 0; k < cands.length; k++) {
+          if (matchPredicates(cands[k], st.preds, k + 1, cands.length) && !seenS.has(cands[k])) {
+            seenS.add(cands[k]);
+            nextS.push(cands[k]);
+          }
+        }
+      }
+      current = nextS;
+      continue;
+    }
     if (st.name === 'text()') {
       return current.map((n) => nodeText(n)).filter(Boolean);
     }
@@ -630,12 +1109,11 @@ export function evalXPathNodes(rootNode, expr) {
     for (let c = 0; c < current.length; c++) {
       const base = current[c];
       if (!base || typeof base === 'string' || !Array.isArray(base.children)) continue;
-      if (st.axis === 'desc') {
-        // 保持同一父节点下的兄弟计数语义
+      if (st.axis === 'desc' || st.axis === 'descendant') {
         const all = [];
         collectDescendants(base, all);
-        // 计算每个元素在自己父元素同标签兄弟中的位置（1-based）
         const parentMap = new Map();
+        const totalMap = new Map();
         const markChildren = (p) => {
           const counts = {};
           for (let k = 0; k < p.children.length; k++) {
@@ -643,6 +1121,11 @@ export function evalXPathNodes(rootNode, expr) {
             if (ch.tag === '#text') continue;
             counts[ch.tag] = (counts[ch.tag] || 0) + 1;
             parentMap.set(ch, counts[ch.tag]);
+          }
+          for (let k = 0; k < p.children.length; k++) {
+            const ch = p.children[k];
+            if (ch.tag === '#text') continue;
+            totalMap.set(ch, counts[ch.tag]);
             markChildren(ch);
           }
         };
@@ -651,21 +1134,24 @@ export function evalXPathNodes(rootNode, expr) {
           const cand = all[k];
           if (wantTag !== '*' && cand.tag !== wantTag) continue;
           const idx = parentMap.get(cand) || 1;
-          if (matchPredicates(cand, st.preds, idx) && !seen.has(cand)) {
+          const tot = totalMap.get(cand) || idx;
+          if (matchPredicates(cand, st.preds, idx, tot) && !seen.has(cand)) {
             seen.add(cand);
             next.push(cand);
           }
         }
       } else {
-        let sibIdx = 0;
+        const cands = [];
         for (let k = 0; k < base.children.length; k++) {
           const cand = base.children[k];
           if (cand.tag === '#text') continue;
           if (wantTag !== '*' && cand.tag !== wantTag) continue;
-          sibIdx++;
-          if (matchPredicates(cand, st.preds, sibIdx) && !seen.has(cand)) {
-            seen.add(cand);
-            next.push(cand);
+          cands.push(cand);
+        }
+        for (let k = 0; k < cands.length; k++) {
+          if (matchPredicates(cands[k], st.preds, k + 1, cands.length) && !seen.has(cands[k])) {
+            seen.add(cands[k]);
+            next.push(cands[k]);
           }
         }
       }
@@ -673,6 +1159,26 @@ export function evalXPathNodes(rootNode, expr) {
     current = next;
   }
   return current;
+}
+
+export function evalXPathNodes(rootNode, expr) {
+  if (!rootNode || !expr) return [];
+  const branches = splitTopLevel(String(expr), /\|/g);
+  if (branches.length === 1) return evalSingleXPath(rootNode, branches[0]);
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < branches.length; i++) {
+    const b = branches[i].trim();
+    if (!b) continue;
+    const part = evalSingleXPath(rootNode, b);
+    for (let j = 0; j < part.length; j++) {
+      if (!seen.has(part[j])) {
+        seen.add(part[j]);
+        out.push(part[j]);
+      }
+    }
+  }
+  return out;
 }
 
 function readXPathText(node, expr) {
@@ -687,37 +1193,53 @@ function readXPathHref(node, expr) {
   if (!res.length) return '';
   const first = res[0];
   if (typeof first === 'string') return first.trim();
-  return String((first.attrs && (first.attrs.href || first.attrs['data-url'])) || '').trim();
+  return String((first.attrs && (first.attrs.href || first.attrs['data-url'] || first.attrs.src)) || '').trim();
 }
 
-// ---------------- 搜索 & 章节解析 ----------------
+// ---------------- 搜索 & 章节解析（对齐 Kazumi ApiRuleStrategy & XPathRuleStrategy） ----------------
+function encodeFormObj(obj) {
+  const parts = [];
+  const ks = Object.keys(obj || {});
+  for (let i = 0; i < ks.length; i++) {
+    parts.push(encodeURIComponent(ks[i]) + '=' + encodeURIComponent(String(obj[ks[i]] == null ? '' : obj[ks[i]])));
+  }
+  return parts.join('&');
+}
+
 function buildQueryUrl(baseUrl, queryObj, vars) {
   const q = renderDeep(queryObj || {}, vars);
-  const parts = [];
-  const ks = Object.keys(q);
-  for (let i = 0; i < ks.length; i++) {
-    parts.push(encodeURIComponent(ks[i]) + '=' + encodeURIComponent(String(q[ks[i]] == null ? '' : q[ks[i]])));
-  }
-  if (!parts.length) return baseUrl;
-  return baseUrl + (baseUrl.indexOf('?') >= 0 ? '&' : '?') + parts.join('&');
+  const qs = encodeFormObj(q);
+  if (!qs) return baseUrl;
+  return baseUrl + (baseUrl.indexOf('?') >= 0 ? '&' : '?') + qs;
 }
 
 function ruleHeaders(rule) {
-  const h = { 'User-Agent': rule.userAgent || RULE_UA };
-  if (rule.referer) h.Referer = rule.referer;
+  const h = { 'User-Agent': (rule && rule.userAgent) || RULE_UA };
+  if (rule && rule.referer) h.Referer = rule.referer;
   return h;
 }
 
 async function execApiRequest(reqCfg, vars, rule) {
   const method = String((reqCfg && reqCfg.method) || 'GET').toUpperCase();
-  const baseHeaders = Object.assign({}, ruleHeaders(rule), renderDeep(reqCfg.headers || {}, vars));
-  const rawUrl = renderTemplate(reqCfg.url || '', vars);
+  const baseHeaders = Object.assign({}, ruleHeaders(rule), renderDeep((reqCfg && reqCfg.headers) || {}, vars));
+  const rawUrl = renderTemplate((reqCfg && reqCfg.url) || '', vars);
+  const urlWithQuery = buildQueryUrl(rawUrl, reqCfg && reqCfg.query, vars);
   if (method === 'POST') {
-    const bodyObj = renderDeep(reqCfg.body || {}, vars);
-    return httpPostJson(rawUrl, bodyObj, { headers: baseHeaders, timeout: 15000 });
+    const bodyType = String((reqCfg && reqCfg.bodyType) || 'json').toLowerCase();
+    if (bodyType === 'none') {
+      const r = await httpPost(urlWithQuery, '', { headers: baseHeaders, timeout: 15000 });
+      return { statusCode: r.statusCode, data: tryParseJson(r.body), body: r.body };
+    }
+    if (bodyType === 'form') {
+      const formBody = encodeFormObj(renderDeep((reqCfg && reqCfg.body) || {}, vars));
+      const hdrs = Object.assign({ 'Content-Type': 'application/x-www-form-urlencoded' }, baseHeaders);
+      const r = await httpPost(urlWithQuery, formBody, { headers: hdrs, timeout: 15000 });
+      return { statusCode: r.statusCode, data: tryParseJson(r.body), body: r.body };
+    }
+    const bodyObj = renderDeep((reqCfg && reqCfg.body) || {}, vars);
+    return httpPostJson(urlWithQuery, bodyObj, { headers: baseHeaders, timeout: 15000 });
   }
-  const url = buildQueryUrl(rawUrl, reqCfg.query, vars);
-  return httpGetJson(url, { headers: baseHeaders, timeout: 15000 });
+  return httpGetJson(urlWithQuery, { headers: baseHeaders, timeout: 15000 });
 }
 
 export async function searchByRule(rule, keyword) {
@@ -734,26 +1256,41 @@ export async function searchByRule(rule, keyword) {
       const items = [];
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
-        const name = String(evalJsonFirst(row, cfg.namePath || '$.name') || '').trim();
+        let name = String(evalJsonFirst(row, cfg.namePath || '$.name') || '').trim();
+        if (!name && row && typeof row === 'object') {
+          name = String(row.name || row.name_cn || row.vod_name || row.title || '').trim();
+        }
         const srcRaw = evalJsonFirst(row, cfg.sourcePath || '$.id');
         if (!name || srcRaw == null || srcRaw === '') continue;
         const src = cfg.sourceTemplate
-          ? renderTemplate(cfg.sourceTemplate, { source: String(srcRaw) })
+          ? renderTemplate(cfg.sourceTemplate, { source: encodeURIComponent(String(srcRaw)) })
           : String(srcRaw);
         const danmakuRaw = cfg.danmakuPath ? String(evalJsonFirst(row, cfg.danmakuPath) || '') : '';
+        const rawCover = (cfg.coverPath ? evalJsonFirst(row, cfg.coverPath) : '') ||
+          (row && typeof row === 'object' ? (row.vod_pic || row.pic || row.cover || row.thumb || row.poster || '') : '');
         items.push({
           ruleName: rule.name,
           name: name,
           src: src,
+          cover: normalizeRuleCoverUrl(rawCover, rule.baseURL),
           danmakuHint: danmakuRaw
         });
       }
       return { ok: true, ruleName: rule.name, items: items };
     }
 
-    // XPath HTML 搜索
-    const url = renderTemplate(rule.searchURL, { keyword: encodeURIComponent(kw) });
-    const r = await httpGet(url, { headers: ruleHeaders(rule), timeout: 15000 });
+    // XPath HTML 搜索（支持 usePost 表单 POST，与 Kazumi XPathRuleStrategy 一致）
+    const renderedUrl = renderTemplate(rule.searchURL, { keyword: encodeURIComponent(kw) });
+    let r;
+    if (rule.usePost && renderedUrl.indexOf('?') >= 0) {
+      const qIdx = renderedUrl.indexOf('?');
+      const postUrl = renderedUrl.slice(0, qIdx);
+      const postBody = renderedUrl.slice(qIdx + 1);
+      const hdrs = Object.assign({ 'Content-Type': 'application/x-www-form-urlencoded' }, ruleHeaders(rule));
+      r = await httpPost(postUrl, postBody, { headers: hdrs, timeout: 15000 });
+    } else {
+      r = await httpGet(renderedUrl, { headers: ruleHeaders(rule), timeout: 15000 });
+    }
     if (!(r.statusCode >= 200 && r.statusCode < 300) || !r.body) {
       return { ok: false, ruleName: rule.name, items: [], message: 'HTTP ' + r.statusCode };
     }
@@ -768,7 +1305,8 @@ export async function searchByRule(rule, keyword) {
       items.push({
         ruleName: rule.name,
         name: name,
-        src: resolveUrl(rule.baseURL, href)
+        src: resolveUrl(rule.baseURL, href),
+        cover: extractCoverFromNode(n, rule.baseURL)
       });
     }
     return { ok: true, ruleName: rule.name, items: items };
@@ -789,6 +1327,33 @@ export async function fetchChaptersByRule(rule, src) {
       }
       const danmakuHint = cfg.danmakuPath ? String(evalJsonFirst(r.data, cfg.danmakuPath) || '') : '';
       const dmList = danmakuHint ? danmakuHint.split('#') : [];
+      // 对齐 Kazumi ApiRuleStrategy：提取 chapterApiConfig.variables 供 episodePage 模板使用
+      const extraVars = {};
+      if (cfg.variables && typeof cfg.variables === 'object') {
+        const vKeys = Object.keys(cfg.variables);
+        for (let v = 0; v < vKeys.length; v++) {
+          const val = evalJsonFirst(r.data, cfg.variables[vKeys[v]]);
+          if (val != null) extraVars[vKeys[v]] = String(val);
+        }
+      }
+
+      const buildEpUrl = (epVal, roadIdx, epIdx) => {
+        // 如果 epVal 本身已经是直链 .m3u8/.mp4，优先直连以减少一次中间页跳转
+        if (isMediaStreamUrl(epVal)) return epVal;
+        if (cfg.episodePage && cfg.episodePage.url) {
+          const tplVars = Object.assign({}, extraVars, {
+            source: String(src),
+            episodeUrl: String(epVal),
+            roadIndex: String(roadIdx),
+            roadNumber: String(roadIdx + 1),
+            episodeIndex: String(epIdx),
+            episodeNumber: String(epIdx + 1)
+          });
+          const baseEp = renderTemplate(cfg.episodePage.url, tplVars);
+          return normalizeEpisodeUrl(rule.baseURL, buildQueryUrl(baseEp, cfg.episodePage.query, tplVars));
+        }
+        return normalizeEpisodeUrl(rule.baseURL, epVal);
+      };
 
       if (cfg.format === 'delimited') {
         const namesStr = String(evalJsonFirst(r.data, cfg.roadNamesPath || '') || '');
@@ -807,15 +1372,12 @@ export async function fetchChaptersByRule(rule, src) {
             if (!p) continue;
             const pair = p.split(fSep);
             const epName = (pair[0] || ('第' + (j + 1) + '集')).trim();
-            const epUrl = (pair[1] || pair[0] || '').trim();
-            if (!epUrl) continue;
-            const finalUrl = cfg.episodePage && cfg.episodePage.url
-              ? buildQueryUrl(cfg.episodePage.url, cfg.episodePage.query, { source: src, episodeUrl: epUrl })
-              : resolveUrl(rule.baseURL, epUrl);
+            const epVal = (pair[1] || pair[0] || '').trim();
+            if (!epVal) continue;
             eps.push({
               name: epName,
-              url: finalUrl,
-              rawUrl: epUrl,
+              url: buildEpUrl(epVal, i, j),
+              rawUrl: epVal,
               danmakuUrl: dmList[j] || ''
             });
           }
@@ -826,8 +1388,8 @@ export async function fetchChaptersByRule(rule, src) {
         return { ok: true, roads: roads };
       }
 
-      // nested format
-      const roadNodes = evalJsonPath(r.data, cfg.roadsPath || '$');
+      // nested format（空 roadsPath 表示根文档即单线路，如 zakoway）
+      const roadNodes = cfg.roadsPath ? evalJsonPath(r.data, cfg.roadsPath) : [r.data];
       const roads = [];
       for (let i = 0; i < roadNodes.length; i++) {
         const rn = roadNodes[i];
@@ -836,13 +1398,18 @@ export async function fetchChaptersByRule(rule, src) {
         const eps = [];
         for (let j = 0; j < epNodes.length; j++) {
           const en = epNodes[j];
-          const epName = String(evalJsonFirst(en, cfg.episodeNamePath || '$.title') || ('第' + (j + 1) + '集'));
-          const epVal = String(evalJsonFirst(en, cfg.episodeUrlPath || '$.url') || '');
+          const rawEpName = evalJsonFirst(en, cfg.episodeNamePath || '$.title');
+          const epName = rawEpName != null && String(rawEpName).trim() !== ''
+            ? (/^\d+(?:\.\d+)?$/.test(String(rawEpName).trim()) ? ('第' + String(rawEpName).trim() + '集') : String(rawEpName).trim())
+            : ('第' + (j + 1) + '集');
+          const epVal = String(evalJsonFirst(en, cfg.episodeUrlPath || '$.url') || '').trim();
           if (!epVal) continue;
-          const finalUrl = cfg.episodePage && cfg.episodePage.url
-            ? buildQueryUrl(renderTemplate(cfg.episodePage.url, { source: src, episodeUrl: epVal }), cfg.episodePage.query, { source: src, episodeUrl: epVal })
-            : resolveUrl(rule.baseURL, epVal);
-          eps.push({ name: epName, url: finalUrl, rawUrl: epVal, danmakuUrl: '' });
+          eps.push({
+            name: epName,
+            url: buildEpUrl(epVal, i, j),
+            rawUrl: epVal,
+            danmakuUrl: ''
+          });
         }
         if (eps.length) roads.push({ name: rName || ('线路' + (i + 1)), episodes: eps });
       }
@@ -878,15 +1445,15 @@ export async function fetchChaptersByRule(rule, src) {
       const eps = [];
       for (let j = 0; j < anchors.length; j++) {
         const a = anchors[j];
-        const href = typeof a === 'string' ? a : (a.attrs && a.attrs.href) || '';
+        const href = typeof a === 'string' ? a : (a.attrs && (a.attrs.href || a.attrs['data-url'])) || '';
         const name = typeof a === 'string' ? ('第' + (j + 1) + '集') : (nodeText(a) || ('第' + (j + 1) + '集'));
         if (!href || href.charAt(0) === '#' || href.indexOf('javascript:') === 0) continue;
         if (usedTreeFallback && !/(?:\/play\/|\/vod\/play|\/ep\/|\/watch\/|\/v\/)/i.test(href)) continue;
-        eps.push({ name: name, url: resolveUrl(rule.baseURL, href), danmakuUrl: '' });
+        eps.push({ name: name, url: normalizeEpisodeUrl(rule.baseURL, href), danmakuUrl: '' });
       }
       if (eps.length) roads.push({ name: '线路 ' + (roads.length + 1), episodes: eps });
     }
-    logWarn('[rules] chapters ' + rule.name + ' url=' + detailUrl + ' http=' + r.statusCode + ' len=' + r.body.length + ' roadNodes=' + roadNodes.length + ' roads=' + roads.length);
+    logWarn('[rules] chapters ' + rule.name + ' url=' + detailUrl + ' http=' + r.statusCode + ' roads=' + roads.length);
     return { ok: true, roads: roads };
   } catch (e) {
     logWarn('[rules] chapters ' + rule.name + ' err: ' + (e && e.message));
@@ -894,14 +1461,14 @@ export async function fetchChaptersByRule(rule, src) {
   }
 }
 
-// ---------------- 纯 HTTP / JS 视频流提取（无需 WebView） ----------------
+// ---------------- 纯 HTTP / JS 视频流提取（对齐 Kazumi 全部解析与解包策略） ----------------
 const DIRECT_MEDIA_RE = /^https?:\/\/[^\s"'<>?#]+\.(?:m3u8|mp4|flv|mkv|webm)(?:[?#][^\s"'<>]*)?$/i;
 
 function decodeBase64Ascii(str) {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
   let out = '';
   let i = 0;
-  const s = String(str || '').replace(/[^A-Za-z0-9+/=]/g, '');
+  const s = String(str || '').replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
   while (i < s.length) {
     const e1 = chars.indexOf(s.charAt(i++));
     const e2 = chars.indexOf(s.charAt(i++));
@@ -915,6 +1482,14 @@ function decodeBase64Ascii(str) {
     if (e4 !== 64 && e4 >= 0) out += String.fromCharCode(c3);
   }
   return out;
+}
+
+// 兼容 JS unescape(%uXXXX / %XX)
+function jsUnescape(str) {
+  const s = String(str || '')
+    .replace(/%u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/%([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  try { return decodeURIComponent(s); } catch (e) { return s; }
 }
 
 function unescapeJsUrl(s) {
@@ -932,42 +1507,75 @@ function isMediaStreamUrl(u) {
   return /^https?:\/\/[^\s"'<>?#]+\.(?:m3u8|mp4|flv|mkv|webm)(?:[?#][^\s"'<>]*)?$/i.test(u);
 }
 
+// 解包常见 Dean Edwards eval(function(p,a,c,k,e,d)...) 混淆脚本
+export function unpackPacker(src) {
+  const s = String(src || '');
+  const m = /eval\(function\(p,a,c,k,e,[dr]\)\{[\s\S]*?\}\('([\s\S]*?)',\s*(\d+),\s*(\d+),\s*'([\s\S]*?)'\.split\('\|'\)/i.exec(s);
+  if (!m) return '';
+  const payload = m[1].replace(/\\'/g, "'").replace(/\\\\/g, '\\');
+  const radix = parseInt(m[2], 10) || 36;
+  const count = parseInt(m[3], 10) || 0;
+  const dict = m[4].split('|');
+  const toBase = (n) => {
+    const first = n < radix ? '' : toBase(Math.floor(n / radix));
+    const rem = n % radix;
+    return first + (rem > 35 ? String.fromCharCode(rem + 29) : rem.toString(36));
+  };
+  const map = {};
+  for (let i = count - 1; i >= 0; i--) {
+    const key = toBase(i);
+    map[key] = dict[i] || key;
+  }
+  return payload.replace(/\b\w+\b/g, (w) => (Object.prototype.hasOwnProperty.call(map, w) ? map[w] : w));
+}
+
 export function extractMediaFromHtml(html, baseUrl) {
   const rawSrc = String(html || '');
-  const src = rawSrc.replace(/\\u002f/gi, '/').replace(/\\u003a/gi, ':');
+  // 若页面本身就是 M3U8 文本
+  if (/^\s*#EXTM3U/i.test(rawSrc) && baseUrl) {
+    return { url: baseUrl, kind: 'extm3u' };
+  }
+
+  // 解包 Packer 混淆后拼接进扫描源
+  const unpacked = unpackPacker(rawSrc);
+  const combined = unpacked ? (rawSrc + '\n' + unpacked) : rawSrc;
+  const src = combined.replace(/\\u002f/gi, '/').replace(/\\u003a/gi, ':');
   let maccmsHint = null;
 
-  // 1) MacCMS player_aaaa / player_data
-  const pa = /player_(?:aaaa|data)\s*=\s*(\{[\s\S]*?\})\s*(?:;|<\/script>)/i.exec(rawSrc);
+  // 1) MacCMS player_aaaa / player_data（完整 encrypt 0 / 1 / 2 解码）
+  const pa = /player_(?:aaaa|data)\s*=\s*(\{[\s\S]*?\})\s*(?:;|<\/script>)/i.exec(combined);
   if (pa) {
     try {
       const obj = JSON.parse(pa[1]);
       let u = String(obj.url || '');
       if (obj.encrypt === 1 || obj.encrypt === '1') {
-        try { u = decodeURIComponent(u); } catch (e) { /* keep */ }
+        u = jsUnescape(u);
       } else if (obj.encrypt === 2 || obj.encrypt === '2') {
-        try { u = decodeURIComponent(decodeBase64Ascii(u)); } catch (e) { /* keep */ }
+        u = jsUnescape(decodeBase64Ascii(u));
       }
       u = unescapeJsUrl(u);
       if (isMediaStreamUrl(u)) return { url: u, kind: 'player_aaaa' };
+      const emb = decodeEmbeddedMediaUrl(u);
+      if (emb) return { url: emb, kind: 'player_aaaa_embedded' };
       if (/^https?:\/\/[^\s"'<>]+$/i.test(u)) return { iframes: [u], kind: 'player_aaaa_url' };
       if (u && obj.from) maccmsHint = { from: String(obj.from), url: u };
     } catch (e) { /* continue */ }
   }
 
-  // 2) 直接或转义嵌入在 HTML/JS 里的 m3u8 / mp4 / flv URL
-  const mediaMatches = src.match(/https?:(?:\\\/\\\/|\/\/)[^\s"'<>\\]+\.(?:m3u8|mp4|flv)(?:[^\s"'<>\\]*)/gi);
+  // 2) 直接或转义嵌入在 HTML/JS/JSON 里的 m3u8 / mp4 / flv URL（仅匹配路径部分，若含查询串内嵌则解包）
+  const mediaMatches = src.match(/https?:(?:\\\/\\\/|\/\/)[^\s"'<>\\?#]+\.(?:m3u8|mp4|flv)(?:[^\s"'<>\\]*)/gi);
   if (mediaMatches && mediaMatches.length) {
     for (let i = 0; i < mediaMatches.length; i++) {
       const cand = unescapeJsUrl(mediaMatches[i]);
-      if (!/logo|poster|preview|thumb|ad\.mp4|avatar/i.test(cand)) {
-        return { url: cand, kind: 'regex' };
+      if (!/logo|poster|preview|thumb|ad\.mp4|avatar|banner/i.test(cand)) {
+        const unwrapped = decodeEmbeddedMediaUrl(cand);
+        return { url: unwrapped || cand, kind: 'regex' };
       }
     }
   }
 
-  // 3) 扫描脚本中的 Base64 编码 URL (atob / Base64.decode 常见形态: "aHR0cHM6..." / "aHR0cDov...")
-  const b64Matches = rawSrc.match(/aHR0c(?:HM6|Dov)[A-Za-z0-9+/=]{12,}/g);
+  // 3) 扫描脚本中的 Base64 编码 URL ("aHR0cHM6..." / "aHR0cDov...")
+  const b64Matches = combined.match(/aHR0c(?:HM6|Dov)[A-Za-z0-9+/_=-]{12,}/g);
   if (b64Matches && b64Matches.length) {
     for (let i = 0; i < b64Matches.length; i++) {
       try {
@@ -978,9 +1586,10 @@ export function extractMediaFromHtml(html, baseUrl) {
   }
 
   // 4) JS 变量赋值 / <video> / <source>
-  const jsVar = /(?:playurl|videoUrl|vurl|realUrl|mediaUrl|src|file)\s*[:=]\s*["']((?:https?:)?\/\/[^"']+\.(?:m3u8|mp4|flv)[^"']*)["']/i.exec(src);
+  const jsVar = /(?:playurl|videoUrl|vurl|realUrl|mediaUrl|streamUrl|src|file)\s*[:=]\s*["']((?:https?:)?\/\/[^"'?#]+\.(?:m3u8|mp4|flv)[^"']*)["']/i.exec(src);
   if (jsVar && jsVar[1]) {
-    return { url: resolveUrl(baseUrl, jsVar[1]), kind: 'js_var' };
+    const resolved = resolveUrl(baseUrl, jsVar[1]);
+    return { url: decodeEmbeddedMediaUrl(resolved) || resolved, kind: 'js_var' };
   }
   const vm = /<(?:video|source)[^>]+src=["']([^"']+)["']/i.exec(src);
   if (vm && vm[1]) {
@@ -988,12 +1597,14 @@ export function extractMediaFromHtml(html, baseUrl) {
     if (/^https?:\/\//i.test(vu)) return { url: vu, kind: 'video_tag' };
   }
 
-  // 5) 收集所有非广告 <iframe>（支持多跳跟踪）
+  // 5) 收集所有非广告 <iframe>（并先尝试 decodeVideoSource 查询串直提）
   const iframes = [];
   const ifRe = /<iframe[^>]+src=["']([^"']+)["']/gi;
   let im;
-  while ((im = ifRe.exec(rawSrc)) !== null) {
+  while ((im = ifRe.exec(combined)) !== null) {
     const iu = resolveUrl(baseUrl, im[1]);
+    const emb = decodeEmbeddedMediaUrl(iu);
+    if (emb) return { url: emb, kind: 'iframe_query' };
     if (/^https?:\/\//i.test(iu) && !/about:blank|doubleclick|googlesyndication|baidu\.com/i.test(iu)) {
       if (iframes.indexOf(iu) < 0) iframes.push(iu);
     }
@@ -1004,20 +1615,44 @@ export function extractMediaFromHtml(html, baseUrl) {
   return null;
 }
 
-// 解析 m3u8 时长（毫秒）：若遇到 master playlist 自动追一层变体并累计 #EXTINF
+// 对齐 Kazumi M3u8Parser：解析 Master Playlist，挑选最高码率/分辨率变体并统计时长
+export function selectBestM3u8Variant(m3u8Text, baseUrl) {
+  const lines = String(m3u8Text || '').split(/\r?\n/);
+  let bestUrl = '';
+  let bestScore = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i].trim();
+    if (ln.indexOf('#EXT-X-STREAM-INF:') === 0) {
+      let bw = 0;
+      let resScore = 0;
+      const bm = /BANDWIDTH=(\d+)/i.exec(ln);
+      if (bm) bw = parseInt(bm[1], 10) || 0;
+      const rm = /RESOLUTION=(\d+)x(\d+)/i.exec(ln);
+      if (rm) resScore = (parseInt(rm[1], 10) || 0) * (parseInt(rm[2], 10) || 0);
+      const score = bw > 0 ? bw : resScore;
+      for (let j = i + 1; j < lines.length; j++) {
+        const next = lines[j].trim();
+        if (!next || next.charAt(0) === '#') continue;
+        if (score >= bestScore) {
+          bestScore = score;
+          bestUrl = resolveUrl(baseUrl, next);
+        }
+        i = j;
+        break;
+      }
+    }
+  }
+  return bestUrl;
+}
+
 export async function probeM3u8DurationMs(m3u8Url, headers) {
   try {
     const r = await httpGet(m3u8Url, { headers: headers, timeout: 6000 });
     if (!(r.statusCode >= 200 && r.statusCode < 300) || !r.body) return 0;
     const text = String(r.body);
     if (text.indexOf('#EXT-X-STREAM-INF') >= 0) {
-      const lines = text.split(/\r?\n/);
-      for (let i = 0; i < lines.length; i++) {
-        const ln = lines[i].trim();
-        if (ln && ln.charAt(0) !== '#') {
-          return probeM3u8DurationMs(resolveUrl(m3u8Url, ln), headers);
-        }
-      }
+      const best = selectBestM3u8Variant(text, m3u8Url);
+      if (best) return probeM3u8DurationMs(best, headers);
       return 0;
     }
     let sec = 0;
@@ -1036,7 +1671,7 @@ export async function probeM3u8DurationMs(m3u8Url, headers) {
 async function resolveFromMaccmsPlayer(maccms, pageUrl, hdrs) {
   if (!maccms || !maccms.from || !maccms.url) return null;
   const reqHdrs = Object.assign({}, hdrs, { Referer: pageUrl });
-  // 1) 优先查 /static/js/playerconfig.js 中的 MacPlayerConfig.player_list[from].parse（标准 MacCMS v10）
+  // 1) 查 /static/js/playerconfig.js 中的 MacPlayerConfig.player_list[from].parse
   try {
     const cfgUrl = resolveUrl(pageUrl, '/static/js/playerconfig.js');
     const cr = await httpGet(cfgUrl, { headers: reqHdrs, timeout: 6000 });
@@ -1054,51 +1689,105 @@ async function resolveFromMaccmsPlayer(maccms, pageUrl, hdrs) {
       }
     }
   } catch (e) { /* continue */ }
-  // 2) 回退查 /static/player/<from>.js
+  // 2) 回退查 /static/player/<from>.js（兼容 ?url=、&url= 以及 MacPlayer.Id / PlayFrom / PlayUrl 拼接）
   try {
     const jsUrl = resolveUrl(pageUrl, '/static/player/' + encodeURIComponent(maccms.from) + '.js');
     const r = await httpGet(jsUrl, { headers: reqHdrs, timeout: 6000 });
     if (!(r.statusCode >= 200 && r.statusCode < 300) || !r.body) return null;
-    const m = /src\s*=\s*["']([^"']+\?url=)["']|["'](https?:\/\/[^"']+\?url=)["']/i.exec(r.body);
-    const parserBase = (m && (m[1] || m[2])) || '';
-    if (!parserBase) return null;
-    return resolveUrl(pageUrl, parserBase) + encodeURIComponent(maccms.url);
+    const built = buildMaccmsPlayerScriptUrl(String(r.body), maccms, pageUrl);
+    if (built) return built;
+    return null;
   } catch (e) {
     return null;
   }
 }
 
+export function buildMaccmsPlayerScriptUrl(jsBody, maccms, pageUrl) {
+  if (!jsBody || !maccms || !maccms.url) return null;
+  const body = String(jsBody);
+  const srcMatch = /src\s*=\s*"([^"]+)"|src\s*=\s*'([^']+)'/i.exec(body);
+  if (srcMatch) {
+    let raw = srcMatch[1] || srcMatch[2] || '';
+    if (raw.indexOf('MacPlayer.PlayUrl') >= 0) {
+      raw = raw
+        .replace(/['"]\s*\+\s*MacPlayer\.Id\s*\+\s*['"]/g, encodeURIComponent(String(maccms.id || '')))
+        .replace(/['"]\s*\+\s*MacPlayer\.PlayFrom\s*\+\s*['"]/g, encodeURIComponent(String(maccms.from || '')))
+        .replace(/['"]\s*\+\s*MacPlayer\.PlayUrl(?:\s*\+[\s\S]*)?$/g, encodeURIComponent(String(maccms.url)));
+      if (raw && raw.indexOf("'") < 0 && raw.indexOf('"') < 0) {
+        return resolveUrl(pageUrl, raw);
+      }
+    }
+  }
+  const m = /src\s*=\s*["']([^"']+[?&]url=)["']|["'](https?:\/\/[^"']+[?&]url=)["']/i.exec(body);
+  const parserBase = (m && (m[1] || m[2])) || '';
+  if (!parserBase) return null;
+  return resolveUrl(pageUrl, parserBase) + encodeURIComponent(maccms.url);
+}
+
 async function followMediaExtract(url, refUrl, hdrs, ua, depth, visited) {
-  if (!url || depth > 3 || visited[url]) return null;
+  if (!url || depth > 4 || visited[url]) return null;
   visited[url] = true;
+
+  // 先检查 URL 自身是否已包含可直提的查询串视频地址
+  const directEmbedded = decodeEmbeddedMediaUrl(url);
+  if (directEmbedded) {
+    return { ok: true, url: directEmbedded, referer: refUrl || url, userAgent: ua, durationMs: 0 };
+  }
+
   const reqHdrs = Object.assign({}, hdrs);
   if (refUrl) reqHdrs.Referer = refUrl;
   const r = await httpGet(url, { headers: reqHdrs, timeout: 10000 });
   if (!(r.statusCode >= 200 && r.statusCode < 300) || !r.body) {
     return { httpError: r.statusCode };
   }
-  const hit = extractMediaFromHtml(r.body, url);
+  const bodyStr = String(r.body);
+
+  // 若响应本身直接是 M3U8 列表（例如无扩展名 API 播放接口）
+  if (/^\s*#EXTM3U/i.test(bodyStr)) {
+    const best = bodyStr.indexOf('#EXT-X-STREAM-INF') >= 0 ? selectBestM3u8Variant(bodyStr, url) : '';
+    return { ok: true, url: best || url, referer: refUrl || url, userAgent: ua, durationMs: 0 };
+  }
+
+  // 若响应本身是 JSON（常见于 dp.php / api.php / atom.php 解析接口返回 { url / data.url }）
+  const maybeJson = tryParseJson(bodyStr);
+  if (maybeJson && typeof maybeJson === 'object') {
+    const cand = maybeJson.url || (maybeJson.data && (maybeJson.data.url || maybeJson.data.playurl)) || maybeJson.playurl || '';
+    if (typeof cand === 'string' && /^https?:\/\//i.test(cand)) {
+      return { ok: true, url: cand, referer: refUrl || url, userAgent: ua, durationMs: 0 };
+    }
+  }
+
+  const hit = extractMediaFromHtml(bodyStr, url);
   if (hit && hit.url) {
-    const dur = /\.m3u8(?:$|\?)/i.test(hit.url) ? await probeM3u8DurationMs(hit.url, reqHdrs) : 0;
-    return { ok: true, url: hit.url, referer: refUrl || url, userAgent: ua, durationMs: dur };
+    return { ok: true, url: hit.url, referer: refUrl || url, userAgent: ua, durationMs: 0 };
+  }
+  if (hit && hit.parseError) {
+    return { parseError: hit.parseError };
   }
   const nextUrls = (hit && Array.isArray(hit.iframes)) ? hit.iframes.slice(0, 3) : (hit && hit.iframe ? [hit.iframe] : []);
   if (hit && hit.maccms) {
     const macUrl = await resolveFromMaccmsPlayer(hit.maccms, url, reqHdrs);
-    if (macUrl && nextUrls.indexOf(macUrl) < 0) nextUrls.push(macUrl);
-    else if (!macUrl) logWarn('[rules] maccms miss from=' + hit.maccms.from + ' url=' + url.slice(0, 60));
+    if (macUrl) {
+      const idx = nextUrls.indexOf(macUrl);
+      if (idx >= 0) nextUrls.splice(idx, 1);
+      nextUrls.unshift(macUrl);
+    }
   }
+  let lastParseErr = '';
   for (let i = 0; i < nextUrls.length; i++) {
     const sub = await followMediaExtract(nextUrls[i], url, hdrs, ua, depth + 1, visited);
     if (sub && sub.ok) return sub;
+    if (sub && sub.parseError) {
+      lastParseErr = sub.parseError;
+      if (i === 0 && hit && hit.maccms) return { parseError: lastParseErr };
+    }
   }
-  // 静态提取与 iframe/maccms 追踪未命中时，仅在当前页本身就是播放器页（无下级 iframe/maccms 跳转）时启用 JS 沙箱，
-  // 避免在外层站点页（常含 15~20 个主题/统计脚本）白白耗时阻塞 QuickJS
-  if (!nextUrls.length && /<script\b/i.test(String(r.body || ''))) {
-    const sb = await executeHtmlInSandbox(r.body, url, { userAgent: ua, referer: refUrl || url, headers: hdrs });
+  if (lastParseErr) return { parseError: lastParseErr };
+
+  if (/<script\b/i.test(bodyStr)) {
+    const sb = await executeHtmlInSandbox(bodyStr, url, { userAgent: ua, referer: refUrl || url, headers: hdrs });
     if (sb && sb.ok && sb.url) {
-      const dur = /\.m3u8(?:$|\?)/i.test(sb.url) ? await probeM3u8DurationMs(sb.url, reqHdrs) : 0;
-      return { ok: true, url: sb.url, referer: refUrl || url, userAgent: ua, durationMs: dur };
+      return { ok: true, url: sb.url, referer: refUrl || url, userAgent: ua, durationMs: 0 };
     }
     if (sb && Array.isArray(sb.iframes)) {
       for (let i = 0; i < Math.min(2, sb.iframes.length); i++) {
@@ -1118,17 +1807,19 @@ export async function resolveEpisodeStream(rule, epUrl) {
   const ua = (rule && rule.userAgent) || RULE_UA;
 
   if (DIRECT_MEDIA_RE.test(raw)) {
-    const dur = /\.m3u8(?:$|\?)/i.test(raw) ? await probeM3u8DurationMs(raw, hdrs) : 0;
-    return { ok: true, url: raw, referer: referer, userAgent: ua, durationMs: dur };
+    return { ok: true, url: raw, referer: referer, userAgent: ua, durationMs: 0 };
   }
 
   try {
     const res = await followMediaExtract(raw, referer, hdrs, ua, 0, {});
     if (res && res.ok) return res;
+    if (res && res.parseError) {
+      return { ok: false, message: res.parseError };
+    }
     if (res && res.httpError) {
       return { ok: false, message: '播放页请求失败 HTTP ' + res.httpError };
     }
-    return { ok: false, message: '暂未提取到可用视频流（可能使用 WebAssembly/反爬加密，请换源或切线路）' };
+    return { ok: false, message: '暂未提取到可用视频流（可尝试切换线路或换源）' };
   } catch (e) {
     return { ok: false, message: (e && e.message) || '流解析异常' };
   }
@@ -1141,7 +1832,6 @@ export function formatSpeedText(kbps) {
   return Math.round(v) + ' KB/s';
 }
 
-// 测速单个视频流（m3u8 追到首个分片，mp4 直接 Range 拉 256KB），返回 { ok, speedKBps, latencyMs, speedText }
 export async function measureStreamSpeed(streamUrl, headers) {
   const url = String(streamUrl || '').trim();
   if (!url) return { ok: false, speedKBps: 0, latencyMs: 0, speedText: '' };
@@ -1159,16 +1849,12 @@ export async function measureStreamSpeed(streamUrl, headers) {
       let text = String(r.body);
       let base = url;
       if (text.indexOf('#EXT-X-STREAM-INF') >= 0) {
-        const lines = text.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-          const ln = lines[i].trim();
-          if (ln && ln.charAt(0) !== '#') {
-            base = resolveUrl(url, ln);
-            const r2 = await httpGet(base, { headers: hdrs, timeout: 6000 });
-            if (r2.statusCode >= 200 && r2.statusCode < 300 && r2.body) {
-              text = String(r2.body);
-            }
-            break;
+        const best = selectBestM3u8Variant(text, url);
+        if (best) {
+          base = best;
+          const r2 = await httpGet(base, { headers: hdrs, timeout: 6000 });
+          if (r2.statusCode >= 200 && r2.statusCode < 300 && r2.body) {
+            text = String(r2.body);
           }
         }
       }
@@ -1199,25 +1885,13 @@ export async function measureStreamSpeed(streamUrl, headers) {
       const bodyLen = typeof sr.body === 'string' ? sr.body.length : 0;
       const estBytes = sr.statusCode === 206 ? Math.max(bodyLen, 262144) : Math.max(bodyLen, 131072);
       const speedKBps = Math.max(1, Math.round((estBytes / 1024) / (elapsed / 1000)));
-      return {
-        ok: true,
-        speedKBps: speedKBps,
-        latencyMs: elapsed,
-        speedText: formatSpeedText(speedKBps)
-      };
+      return { ok: true, speedKBps: speedKBps, latencyMs: elapsed, speedText: formatSpeedText(speedKBps) };
     } catch (segErr) {
       const elapsed = Math.max(1, Date.now() - t1);
       const msg = String((segErr && segErr.message) || segErr || '');
-      // X6 Pro 上 libjsapi_httpjson.so 下载完 256KB 二进制视频片段后，JSON.parse 会因非 UTF-8 字节抛出 BAD_JSON，
-      // 此时底层 curl 实际已完成 256KB 传输，可直接按真实耗时估算速率。
       if (/BAD_JSON/i.test(msg)) {
         const speedKBps = Math.max(1, Math.round(256 / (elapsed / 1000)));
-        return {
-          ok: true,
-          speedKBps: speedKBps,
-          latencyMs: elapsed,
-          speedText: formatSpeedText(speedKBps)
-        };
+        return { ok: true, speedKBps: speedKBps, latencyMs: elapsed, speedText: formatSpeedText(speedKBps) };
       }
       if (m3u8Latency > 0) {
         const fallbackKBps = Math.max(10, Math.round(64 / (m3u8Latency / 1000)));
@@ -1230,7 +1904,6 @@ export async function measureStreamSpeed(streamUrl, headers) {
   }
 }
 
-// 探测单条规则源是否可解析出可播放的视频流，并记录连接延迟与连接速率
 export async function probeRuleAvailability(rule, keyword) {
   if (!rule) return { ok: false, available: false, reason: '规则为空', speedKBps: 0, latencyMs: 0, speedText: '' };
   const kw = keyword || '葬送的芙莉莲';
@@ -1242,7 +1915,6 @@ export async function probeRuleAvailability(rule, keyword) {
     const tSearch = Date.now();
     let sr = await searchByRule(rule, kw);
     if (!sr || !sr.ok || !sr.items || !sr.items.length) {
-      // 偶发瞬时超时或 HTTP 0 时重试一次
       sr = await searchByRule(rule, kw);
     }
     const searchLatency = Math.max(1, Date.now() - tSearch);
@@ -1254,7 +1926,6 @@ export async function probeRuleAvailability(rule, keyword) {
       return { ok: true, available: false, reason: (ch && ch.message) || '章节解析失败', speedKBps: 0, latencyMs: 0, speedText: '' };
     }
     const maxRoads = Math.min(2, ch.roads.length);
-    // 顺序探测前 2 条线路，避免同站点解析接口（如 dm.sbdl.cc/api.php）并发限流或互相抢占 QuickJS CPU
     let resolvedStream = null;
     for (let r = 0; r < maxRoads; r++) {
       const ep = ch.roads[r] && ch.roads[r].episodes && ch.roads[r].episodes[0];

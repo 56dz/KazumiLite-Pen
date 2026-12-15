@@ -226,3 +226,4 @@ export class InputSession {
 }
 
 export const input = new InputSession();
+export const imeInput = input;

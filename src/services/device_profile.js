@@ -1,19 +1,50 @@
-// 设备显示 profile（移植自 PenBili device_profile.js，适配 X6 Pro 960x266 与 X7 Pro 936x280）
+// 多机型显示 profile（参照 BiliNext device_profile.js）
+// 适配有道词典笔 X6 Pro (960x266)、X7 Pro (936x280)、X7 (960x266)、P5 (960x266)
 import { getString, logWarn } from './storage.js';
-import { fitLogicalRect, logicalRectToPhysicalRect } from './screen.js';
 import { buildLayout } from './layout.js';
 
 export const PROFILE_KEY = 'kazumi_device_profile';
 export const DESIGN = { width: 960, height: 266 };
-export const PANEL = { width: 480, height: 960 };
 
-export const X6P_DEFAULTS = {
-  width: 960, height: 266, planeId: 76, swScale: 0, barOverlay: false
+export const DEVICE_PRESETS = {
+  x6p: {
+    name: 'x6p',
+    label: 'X6 Pro',
+    width: 960,
+    height: 266,
+    skuDir: 'arm64',
+    regex: /YDPX6|X6\s*Pro|\bX6\b|Melon/i
+  },
+  x7p: {
+    name: 'x7p',
+    label: 'X7 Pro',
+    width: 936,
+    height: 280,
+    skuDir: 'arm64-y02',
+    regex: /YDPX7\s*Pro|YDPX7P|X7\s*Pro|YDPY02|RK3562_Y02|Y02/i
+  },
+  x7: {
+    name: 'x7',
+    label: 'X7',
+    width: 960,
+    height: 266,
+    skuDir: 'arm64-y01',
+    regex: /(?:YDP)?X7(?!\s*Pro|P)|YDPY01|Y01|Orange/i
+  },
+  p5: {
+    name: 'p5',
+    label: 'P5',
+    width: 960,
+    height: 266,
+    skuDir: 'arm64',
+    regex: /YDPP5|\bP5\b|Almond/i
+  }
 };
 
-export const X7P_DEFAULTS = {
-  width: 936, height: 280, planeId: -1, swScale: 2, panelXOffset: 0, barOverlay: true
-};
+export const X6P_DEFAULTS = DEVICE_PRESETS.x6p;
+export const X7P_DEFAULTS = DEVICE_PRESETS.x7p;
+export const X7_DEFAULTS = DEVICE_PRESETS.x7;
+export const P5_DEFAULTS = DEVICE_PRESETS.p5;
 
 function num(v, fallback) {
   const n = typeof v === 'number' ? v : parseFloat(v);
@@ -26,6 +57,17 @@ function clampInt(v, fallback, lo, hi) {
   return n < lo ? lo : n > hi ? hi : n;
 }
 
+export function detectModelFromText(text) {
+  const s = String(text || '').trim();
+  if (!s) return '';
+  // 先匹配更具体的 X7 Pro，避免被 X7 吞掉
+  if (DEVICE_PRESETS.x7p.regex.test(s)) return 'x7p';
+  if (DEVICE_PRESETS.x7.regex.test(s)) return 'x7';
+  if (DEVICE_PRESETS.x6p.regex.test(s)) return 'x6p';
+  if (DEVICE_PRESETS.p5.regex.test(s)) return 'p5';
+  return '';
+}
+
 export function readFalconEnv() {
   try {
     const e = typeof $falcon !== 'undefined' && $falcon.env ? $falcon.env : null;
@@ -35,7 +77,7 @@ export function readFalconEnv() {
     return {
       width: w > 0 ? w : 0,
       height: h > 0 ? h : 0,
-      model: String(e.deviceModel || e.model || ''),
+      model: String(e.deviceModel || e.model || e.deviceName || ''),
       platform: String(e.platform || '')
     };
   } catch (err) {
@@ -50,114 +92,40 @@ export function buildProfile(input) {
 
   const envW = env && env.width ? env.width : 0;
   const envH = env && env.height ? env.height : 0;
+  // 过滤部分固件上报的 800x480 或 480x960 物理面板尺寸，仅采信横屏词典笔视口
   const envUsable = envW >= 600 && envH > 0 && envW / envH >= 2.2;
-  const modelText = String((env && env.model) || '');
-  const modelX7 = /x7/i.test(modelText);
 
-  const nameSel = String(o.name || ov.name || '').toLowerCase();
-  const namedX7 = nameSel === 'x7p';
-  const namedX6 = nameSel === 'x6p';
+  const modelText = [
+    env && env.model,
+    env && env.platform,
+    o.hardwareModel,
+    o.boardModel
+  ].filter(Boolean).join(' ');
 
-  const height = clampInt(
-    ov.height,
-    envUsable ? envH : namedX7 ? X7P_DEFAULTS.height : namedX6 ? X6P_DEFAULTS.height : modelX7 ? X7P_DEFAULTS.height : X6P_DEFAULTS.height,
-    120,
-    1200
-  );
-  const isX7 = namedX7 ? true : namedX6 ? false : envUsable ? height >= 272 : modelX7;
-  const preset = isX7 ? X7P_DEFAULTS : X6P_DEFAULTS;
+  const rawName = String(o.name || ov.name || '').toLowerCase();
+  const named = DEVICE_PRESETS[rawName] ? rawName : '';
+  const detected = detectModelFromText(modelText);
+
+  let modelKey = named || detected;
+  if (!modelKey) {
+    if (envUsable && envH >= 272) modelKey = 'x7p';
+    else modelKey = 'x6p';
+  }
+  const preset = DEVICE_PRESETS[modelKey] || DEVICE_PRESETS.x6p;
+
   const width = clampInt(ov.width, envUsable ? envW : preset.width, 320, 1920);
-
-  const panelWidth = clampInt(ov.panelWidth, PANEL.width, 240, 4096);
-  const panelHeight = clampInt(ov.panelHeight, width, 240, 4096);
-  const centeredOffset = Math.round((panelWidth - height) / 2);
-  const offsetDefault = preset.panelXOffset !== undefined ? preset.panelXOffset : centeredOffset;
-  const panelXOffset = clampInt(ov.panelXOffset, offsetDefault, 0, panelWidth - 1);
-  const panelYOffset = clampInt(ov.panelYOffset, 0, 0, panelHeight - 1);
-  const rowOffset = clampInt(ov.rowOffset, 0, -64, 256);
-  const direction = clampInt(ov.direction, 270, 0, 270);
-  const transpose = clampInt(ov.transpose, 2, 1, 3);
-  const planeId = Math.round(num(ov.planeId, preset.planeId));
-  const swDefault = isX7 ? preset.swScale : (planeId < 0 ? 1 : preset.swScale);
-  const swScale = clampInt(ov.swScale, swDefault, 0, 2);
-  const bufScale = clampInt(ov.bufScale, 100, 50, 400);
+  const height = clampInt(ov.height, envUsable ? envH : preset.height, 120, 1200);
   const layout = buildLayout(width, height);
 
   return {
-    name: String(nameSel || (isX7 ? 'x7p' : 'x6p')),
-    source: ov.width || ov.height ? 'override' : envUsable ? 'env' : 'default',
-    cfg: { width: width, height: height, xoffset: panelYOffset, yoffset: panelXOffset, direction: direction },
+    name: preset.name,
+    label: preset.label,
+    skuDir: preset.skuDir,
+    source: ov.width || ov.height ? 'override' : envUsable ? 'env' : detected ? 'model' : 'default',
+    cfg: { width: width, height: height },
     layout: layout,
-    logical: { width: width, height: height },
-    physical: { width: height, height: panelHeight },
-    panelXOffset: panelXOffset,
-    panelYOffset: panelYOffset,
-    rowOffset: rowOffset,
-    panelWidth: panelWidth,
-    panelHeight: panelHeight,
-    direction: direction,
-    transpose: transpose,
-    planeId: planeId,
-    swScale: swScale,
-    bufScale: bufScale,
-    barOverlay: preset.barOverlay !== false,
-    videoArea: { x: layout.play.left, y: 0, width: layout.play.videoW, height: layout.play.videoH }
+    logical: { width: width, height: height }
   };
-}
-
-function fit16Size(w, h, maxW, maxH) {
-  const ratio = w / h;
-  const mw = maxW > 0 ? maxW : Infinity;
-  const mh = maxH > 0 ? maxH : Infinity;
-  const A = 16;
-  const upW = Math.ceil(w / A) * A;
-  const startW = ((upW - w) <= 4 && upW <= mw) ? upW : Math.floor(Math.min(w, mw) / A) * A;
-  for (let ww = startW; ww >= A; ww -= A) {
-    const hh = Math.round(ww / ratio / 16) * 16;
-    if (hh < 16 || hh > mh) continue;
-    if (Math.abs(ww / hh - ratio) <= 0.03) return { width: ww, height: hh };
-  }
-  const fw = Math.max(A, Math.floor(Math.min(w, mw) / A) * A);
-  return { width: fw, height: Math.max(16, Math.min(Math.round(fw / ratio), mh) & ~15) };
-}
-
-function alignPlane16(physical, profile) {
-  if (!(profile && profile.swScale)) return physical;
-  if (!(physical && physical.width > 0 && physical.height > 0)) return physical;
-  const pw = profile.physical && profile.physical.width > 0 ? profile.physical.width : Infinity;
-  const ph = profile.physical && profile.physical.height > 0 ? profile.physical.height : Infinity;
-  const size = fit16Size(physical.width, physical.height, pw, ph);
-  const dx = Math.round((physical.width - size.width) / 2);
-  const dy = Math.round((physical.height - size.height) / 2);
-  const even = (v) => Math.round(v / 2) * 2;
-  const floorEven = (v) => Math.floor(v / 2) * 2;
-  let x = Math.max(0, even(physical.x + dx));
-  let y = Math.max(0, even(physical.y + dy));
-  if (x + size.width > pw) x = Math.max(0, floorEven(pw - size.width));
-  if (y + size.height > ph) y = Math.max(0, floorEven(ph - size.height));
-  return { x: x, y: y, width: size.width, height: size.height };
-}
-
-export function playVideoRectsFor(videoWidth, videoHeight, profile, box) {
-  const p = profile || buildProfile({});
-  const area = box || p.videoArea;
-  const fitBox = {
-    x: Math.round(area.x),
-    y: Math.round(area.y),
-    width: Math.round(area.width),
-    height: Math.round(area.height)
-  };
-  const fit = fitLogicalRect(videoWidth, videoHeight, { width: fitBox.width, height: fitBox.height });
-  const logical = {
-    x: fitBox.x + fit.x,
-    y: fitBox.y + fit.y,
-    width: fit.width,
-    height: fit.height
-  };
-  let physical = logicalRectToPhysicalRect(logical, p.logical, p.physical);
-  physical.y += Math.round(p.rowOffset || 0);
-  physical = alignPlane16(physical, p);
-  return { logical: logical, physical: physical };
 }
 
 let cached = null;
@@ -172,7 +140,7 @@ export function ensureProfile() {
           try { ov = JSON.parse(raw) || {}; } catch (e) { ov = {}; }
         }
         cached = buildProfile({ env: readFalconEnv(), override: ov });
-        logWarn('[device] profile=' + cached.name + ' viewport=' + cached.cfg.width + 'x' + cached.cfg.height);
+        logWarn('[device] profile=' + cached.name + '(' + cached.label + ') viewport=' + cached.cfg.width + 'x' + cached.cfg.height + ' src=' + cached.source);
         return cached;
       })
       .catch(() => {

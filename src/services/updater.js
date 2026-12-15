@@ -1,8 +1,7 @@
 // 检查更新（GitHub 56dz/KazumiLite-Pen + 下载镜像兜底）
 import { httpGetJson } from './net.js';
-import { getPlayerModule } from './player.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 export const REPO = '56dz/KazumiLite-Pen';
 export const REPO_URL = 'https://github.com/' + REPO;
 export const API_LATEST = 'https://api.github.com/repos/' + REPO + '/releases/latest';
@@ -44,12 +43,15 @@ export async function checkUpdate() {
         break;
       }
     }
+    const hasNew = isNewerVersion(tag, APP_VERSION);
     return {
       ok: true,
       tag: tag,
-      hasNew: isNewerVersion(tag, APP_VERSION),
+      hasNew: hasNew,
+      hasUpdate: hasNew,
       body: String(r.data.body || ''),
       amrUrl: amrUrl,
+      downloadUrl: amrUrl,
       htmlUrl: String(r.data.html_url || REPO_URL)
     };
   } catch (e) {
@@ -58,14 +60,18 @@ export async function checkUpdate() {
 }
 
 export async function installLocalAmr(path) {
-  const m = await getPlayerModule();
-  if (!m || typeof m.installAmr !== 'function') {
-    return { ok: false, message: '当前 native 模块不支持 installAmr' };
+  if (!path || typeof path !== 'string') {
+    return { ok: false, message: '安装包路径为空' };
   }
-  const raw = m.installAmr(path);
-  try {
-    return typeof raw === 'string' ? JSON.parse(raw) : raw;
-  } catch (e) {
-    return { ok: false, message: 'installAmr 返回异常' };
+  const f = typeof $falcon !== 'undefined' ? $falcon : null;
+  const pm = f && f.jsapi && f.jsapi.pm;
+  if (pm && typeof pm.installPackage === 'function') {
+    try {
+      const raw = await pm.installPackage({ path: path });
+      return { ok: true, raw: raw };
+    } catch (e) {
+      return { ok: false, message: (e && e.message) || '系统安装接口调用失败' };
+    }
   }
+  return { ok: false, message: '已切换为纯系统播放器，请从 GitHub Release 手动安装 .amr 更新包' };
 }

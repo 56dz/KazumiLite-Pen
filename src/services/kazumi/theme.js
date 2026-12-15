@@ -1,176 +1,83 @@
-// Kazumi Material 3 主题系统（沿用 Kazumi 的 color_type.dart 调色板 + M3 Tonal Surface + 深/浅/OLED 三态）
-// 纯函数，无运行时依赖，Node 单测可直接验证。
+// BiliNext 风格磨砂玻璃 + 圆角主题引擎（纯函数，Node 可单测）
+// 原则：OLED 纯黑基底 + 半透明暗色玻璃层 + 1px 发丝边框 + 顶边 1px 高光（borderTopColor），
+// 零 backdrop-filter、零 GPU 高斯模糊，兼顾 X6 Pro / X7 Pro / X7 / P5 帧率与通透层次感。
 
 export const THEME_MODES = [
-  { id: 'dark', label: '深色' },
   { id: 'oled', label: 'OLED黑' },
-  { id: 'light', label: '浅色' }
+  { id: 'dark', label: '深空灰' },
+  { id: 'light', label: '浅雾白' }
 ];
 
-// 与 Predidit/Kazumi lib/bean/settings/color_type.dart 保持一致
-export const THEME_COLORS = [
-  {
-    id: 'green',
-    label: '默认绿',
-    seed: '#4CAF50',
-    dark: {
-      primary: '#7FDC82',
-      onPrimary: '#003910',
-      primaryContainer: '#1D5128',
-      onPrimaryContainer: '#B8F3B8',
-      surface: '#111511',
-      nav: '#161B16',
-      card: '#1C221C',
-      cardHi: '#262E26',
-      border: '#323C32'
-    },
-    light: {
-      primary: '#2E6B38',
-      onPrimary: '#FFFFFF',
-      primaryContainer: '#B1F1B5',
-      onPrimaryContainer: '#002107',
-      surface: '#F6FBF2',
-      nav: '#ECF3E8',
-      card: '#E5EDE1',
-      cardHi: '#DCE6D8',
-      border: '#C2CCC0'
-    }
+export const FROST_LEVELS = [
+  { id: 'light', label: '轻雾' },
+  { id: 'standard', label: '标准' },
+  { id: 'deep', label: '深邃' }
+];
+
+// 与 BiliNext/src/services/theme.js 对齐的三档磨砂玻璃参数
+export const FROST_PRESETS = {
+  light: {
+    card: 'rgba(32,36,44,0.48)',
+    strong: 'rgba(24,27,34,0.60)',
+    rail: 'rgba(20,23,29,0.54)',
+    ctrl: 'rgba(255,255,255,0.08)',
+    border: 'rgba(255,255,255,0.14)',
+    top: 'rgba(255,255,255,0.24)'
   },
-  {
-    id: 'teal',
-    label: '青色',
-    seed: '#009688',
-    dark: {
-      primary: '#6BD8CA',
-      onPrimary: '#003731',
-      primaryContainer: '#005048',
-      onPrimaryContainer: '#89F5E7',
-      surface: '#0F1514',
-      nav: '#141B1A',
-      card: '#1A2221',
-      cardHi: '#242E2C',
-      border: '#303D3B'
-    },
-    light: {
-      primary: '#006A60',
-      onPrimary: '#FFFFFF',
-      primaryContainer: '#74F8E5',
-      onPrimaryContainer: '#00201C',
-      surface: '#F4FBF9',
-      nav: '#E9F3F0',
-      card: '#E2EDE9',
-      cardHi: '#D8E5E0',
-      border: '#BFCAC6'
-    }
+  standard: {
+    card: 'rgba(24,27,34,0.68)',
+    strong: 'rgba(18,21,27,0.78)',
+    rail: 'rgba(16,18,23,0.72)',
+    ctrl: 'rgba(255,255,255,0.08)',
+    border: 'rgba(255,255,255,0.11)',
+    top: 'rgba(255,255,255,0.20)'
   },
-  {
-    id: 'blue',
-    label: '蓝色',
-    seed: '#2196F3',
-    dark: {
-      primary: '#90CDFF',
-      onPrimary: '#00344F',
-      primaryContainer: '#004B70',
-      onPrimaryContainer: '#CBE6FF',
-      surface: '#101418',
-      nav: '#151A20',
-      card: '#1B2128',
-      cardHi: '#252D36',
-      border: '#333D48'
-    },
-    light: {
-      primary: '#006494',
-      onPrimary: '#FFFFFF',
-      primaryContainer: '#CBE6FF',
-      onPrimaryContainer: '#001E30',
-      surface: '#F7F9FF',
-      nav: '#ECF1F9',
-      card: '#E4EAF4',
-      cardHi: '#DAE2EE',
-      border: '#C0C8D4'
-    }
-  },
-  {
-    id: 'violet',
-    label: '紫罗兰',
-    seed: '#6750A4',
-    dark: {
-      primary: '#D0BCFF',
-      onPrimary: '#381E72',
-      primaryContainer: '#4F378B',
-      onPrimaryContainer: '#EADDFF',
-      surface: '#141218',
-      nav: '#1A1720',
-      card: '#211F26',
-      cardHi: '#2B2930',
-      border: '#3B3844'
-    },
-    light: {
-      primary: '#6750A4',
-      onPrimary: '#FFFFFF',
-      primaryContainer: '#EADDFF',
-      onPrimaryContainer: '#21005D',
-      surface: '#FEF7FF',
-      nav: '#F3EDF7',
-      card: '#ECE6F0',
-      cardHi: '#E4DDEA',
-      border: '#CAC4D0'
-    }
-  },
-  {
-    id: 'pink',
-    label: '粉红色',
-    seed: '#E91E63',
-    dark: {
-      primary: '#FFB1C8',
-      onPrimary: '#5E1133',
-      primaryContainer: '#7B2949',
-      onPrimaryContainer: '#FFD9E2',
-      surface: '#181114',
-      nav: '#1E161A',
-      card: '#261D21',
-      cardHi: '#31262B',
-      border: '#44353C'
-    },
-    light: {
-      primary: '#984061',
-      onPrimary: '#FFFFFF',
-      primaryContainer: '#FFD9E2',
-      onPrimaryContainer: '#3E001D',
-      surface: '#FFF8F8',
-      nav: '#F8ECEF',
-      card: '#F1E4E8',
-      cardHi: '#E9DAE0',
-      border: '#D5C2C8'
-    }
-  },
-  {
-    id: 'orange',
-    label: '橙色',
-    seed: '#FF9800',
-    dark: {
-      primary: '#FFB86E',
-      onPrimary: '#4A2800',
-      primaryContainer: '#693C00',
-      onPrimaryContainer: '#FFDCBD',
-      surface: '#17130E',
-      nav: '#1E1812',
-      card: '#262019',
-      cardHi: '#312921',
-      border: '#43382E'
-    },
-    light: {
-      primary: '#8B5000',
-      onPrimary: '#FFFFFF',
-      primaryContainer: '#FFDCBD',
-      onPrimaryContainer: '#2C1600',
-      surface: '#FFF8F4',
-      nav: '#F8EFE8',
-      card: '#F1E7DF',
-      cardHi: '#E9DDD4',
-      border: '#D5C5B9'
-    }
+  deep: {
+    card: 'rgba(17,19,24,0.84)',
+    strong: 'rgba(13,15,19,0.90)',
+    rail: 'rgba(12,14,18,0.86)',
+    ctrl: 'rgba(255,255,255,0.07)',
+    border: 'rgba(255,255,255,0.09)',
+    top: 'rgba(255,255,255,0.15)'
   }
+};
+
+const LIGHT_FROST_PRESETS = {
+  light: {
+    card: 'rgba(255,255,255,0.72)',
+    strong: 'rgba(255,255,255,0.86)',
+    rail: 'rgba(244,247,250,0.80)',
+    ctrl: 'rgba(15,23,42,0.06)',
+    border: 'rgba(15,23,42,0.12)',
+    top: 'rgba(255,255,255,0.92)'
+  },
+  standard: {
+    card: 'rgba(255,255,255,0.82)',
+    strong: 'rgba(255,255,255,0.92)',
+    rail: 'rgba(240,244,248,0.88)',
+    ctrl: 'rgba(15,23,42,0.07)',
+    border: 'rgba(15,23,42,0.11)',
+    top: 'rgba(255,255,255,0.95)'
+  },
+  deep: {
+    card: 'rgba(255,255,255,0.92)',
+    strong: 'rgba(255,255,255,0.97)',
+    rail: 'rgba(235,240,245,0.94)',
+    ctrl: 'rgba(15,23,42,0.08)',
+    border: 'rgba(15,23,42,0.10)',
+    top: 'rgba(255,255,255,0.98)'
+  }
+};
+
+// 保留 Kazumi 6 色主色并结合 BiliNext 柔光通透色值
+export const THEME_COLORS = [
+  { id: 'green', label: '翡翠绿', accent: '#34D399', rgb: '52,211,153', lightAccent: '#059669', onPrimary: '#042F1E' },
+  { id: 'pink', label: '樱花粉', accent: '#FB7299', rgb: '251,114,153', lightAccent: '#DB2777', onPrimary: '#3B081B' },
+  { id: 'cyan', label: '冰川青', accent: '#38BDF8', rgb: '56,189,248', lightAccent: '#0284C7', onPrimary: '#06263A' },
+  { id: 'violet', label: '星云紫', accent: '#A78BFA', rgb: '167,139,250', lightAccent: '#7C3AED', onPrimary: '#24124D' },
+  { id: 'orange', label: '琥珀橙', accent: '#F59E0B', rgb: '245,158,11', lightAccent: '#D97706', onPrimary: '#3B2100' },
+  { id: 'teal', label: '松石青', accent: '#2DD4BF', rgb: '45,212,191', lightAccent: '#0D9488', onPrimary: '#042F2E' },
+  { id: 'blue', label: '晴空蓝', accent: '#60A5FA', rgb: '96,165,250', lightAccent: '#2563EB', onPrimary: '#0A1F44' }
 ];
 
 export function findThemeColor(id) {
@@ -180,70 +87,104 @@ export function findThemeColor(id) {
   return THEME_COLORS[0];
 }
 
-export function buildTheme(colorId, modeId) {
-  const mode = modeId === 'light' ? 'light' : modeId === 'oled' ? 'oled' : 'dark';
-  const entry = findThemeColor(colorId);
-  const isLight = mode === 'light';
-  const pal = isLight ? entry.light : entry.dark;
-  const isOled = mode === 'oled';
+export function findFrostPreset(levelId, isLight) {
+  const key = levelId === 'light' || levelId === 'deep' ? levelId : 'standard';
+  const table = isLight ? LIGHT_FROST_PRESETS : FROST_PRESETS;
+  return { id: key, label: key === 'light' ? '轻雾' : key === 'deep' ? '深邃' : '标准', p: table[key] };
+}
 
-  const bg = isOled ? '#000000' : pal.surface;
-  const navBg = isOled ? '#0A0D0A' : pal.nav;
-  const cardBg = isOled ? '#121612' : pal.card;
-  const cardHiBg = isOled ? '#1B201B' : pal.cardHi;
-  const border = isOled ? '#262D26' : pal.border;
-  const text = isLight ? '#181D18' : '#E6EAE4';
-  const textDim = isLight ? '#556055' : '#9AA498';
-  const trackBg = isLight ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.28)';
-  const danger = isLight ? '#BA1A1A' : '#FFB4AB';
+export function buildTheme(colorId, modeId, frostLevel) {
+  const mode = modeId === 'light' ? 'light' : modeId === 'dark' ? 'dark' : 'oled';
+  const isLight = mode === 'light';
+  const entry = findThemeColor(colorId);
+  const frost = findFrostPreset(frostLevel, isLight);
+  const fp = frost.p;
+
+  const primary = isLight ? entry.lightAccent : entry.accent;
+  const onPrimary = isLight ? '#FFFFFF' : entry.onPrimary;
+  const rgb = entry.rgb;
+
+  const bg = isLight ? '#EEF2F7' : (mode === 'oled' ? '#000000' : '#0B0D12');
+  const text = isLight ? '#111827' : '#F3F4F6';
+  const textDim = isLight ? '#4B5563' : '#9CA3AF';
+  const danger = isLight ? '#DC2626' : '#FCA5A5';
+
+  // BiliNext 风格柔光高亮玻璃盒（选中态 / 激活胶囊 / 主按钮）
+  const accentSoftBg = 'rgba(' + rgb + ',' + (isLight ? '0.16' : '0.18') + ')';
+  const accentSoftBorder = 'rgba(' + rgb + ',' + (isLight ? '0.45' : '0.44') + ')';
+  const accentTopHi = isLight ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.24)';
+
+  const glassCard = {
+    backgroundColor: fp.card,
+    borderColor: fp.border,
+    borderTopColor: fp.top
+  };
+  const glassStrong = {
+    backgroundColor: fp.strong,
+    borderColor: fp.border,
+    borderTopColor: fp.top
+  };
+  const glassCtrl = {
+    backgroundColor: fp.ctrl,
+    borderColor: fp.border,
+    borderTopColor: fp.top
+  };
+  const glassAccent = {
+    backgroundColor: accentSoftBg,
+    borderColor: accentSoftBorder,
+    borderTopColor: accentTopHi
+  };
 
   return {
     colorId: entry.id,
     colorLabel: entry.label,
     modeId: mode,
-    modeLabel: mode === 'light' ? '浅色' : mode === 'oled' ? 'OLED黑' : '深色',
+    modeLabel: mode === 'light' ? '浅雾白' : mode === 'dark' ? '深空灰' : 'OLED黑',
+    frostId: frost.id,
+    frostLabel: frost.label,
     isLight: isLight,
-    seed: entry.seed,
-    primary: pal.primary,
-    onPrimary: pal.onPrimary,
-    primaryContainer: pal.primaryContainer,
-    onPrimaryContainer: pal.onPrimaryContainer,
+    primary: primary,
+    onPrimary: onPrimary,
     bg: bg,
-    navBg: navBg,
-    cardBg: cardBg,
-    cardHiBg: cardHiBg,
-    border: border,
+    navBg: fp.rail,
+    cardBg: fp.card,
+    cardHiBg: fp.strong,
+    border: fp.border,
+    topHighlight: fp.top,
     text: text,
     textDim: textDim,
-    trackBg: trackBg,
     danger: danger,
-    // 常用组件内联样式（直接喂给模板 :style，避免运行时重复分配）
     s: {
       page: { backgroundColor: bg },
-      nav: { backgroundColor: navBg, borderRightColor: border },
-      tab: { backgroundColor: cardBg },
-      tabOn: { backgroundColor: pal.primaryContainer },
+      nav: { backgroundColor: fp.rail, borderRightColor: fp.border },
+      tab: glassCtrl,
+      tabOn: glassAccent,
       tabText: { color: textDim },
-      tabTextOn: { color: pal.onPrimaryContainer },
-      card: { backgroundColor: cardBg, borderColor: border },
-      cardHi: { backgroundColor: cardHiBg, borderColor: border },
-      chip: { backgroundColor: cardBg, borderColor: border },
-      chipOn: { backgroundColor: pal.primaryContainer, borderColor: pal.primary },
+      tabTextOn: { color: primary },
+      card: glassCard,
+      cardHi: glassStrong,
+      chip: glassCtrl,
+      chipOn: glassAccent,
       chipText: { color: textDim },
-      chipTextOn: { color: pal.onPrimaryContainer },
-      btnPrimary: { backgroundColor: pal.primary },
-      btnPrimaryText: { color: pal.onPrimary },
-      btnTonal: { backgroundColor: pal.primaryContainer },
-      btnTonalText: { color: pal.onPrimaryContainer },
-      btnMuted: { backgroundColor: cardHiBg },
+      chipTextOn: { color: primary },
+      btnPrimary: {
+        backgroundColor: primary,
+        borderColor: accentSoftBorder,
+        borderTopColor: accentTopHi
+      },
+      btnPrimaryText: { color: onPrimary },
+      btnTonal: glassAccent,
+      btnTonalText: { color: primary },
+      btnMuted: glassCtrl,
+      modalCard: glassStrong,
+      statusPill: glassAccent,
       text: { color: text },
       textDim: { color: textDim },
-      accentText: { color: pal.primary },
-      badge: { backgroundColor: pal.primaryContainer },
-      badgeText: { color: pal.onPrimaryContainer },
-      hr: { backgroundColor: border },
-      playSide: { backgroundColor: navBg },
-      playCard: { backgroundColor: cardBg }
+      accentText: { color: primary },
+      dangerText: { color: danger },
+      badge: glassAccent,
+      badgeText: { color: primary },
+      hr: { backgroundColor: fp.border }
     }
   };
 }

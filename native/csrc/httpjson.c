@@ -61,7 +61,22 @@ extern const char *curl_easy_strerror(int code);
 #define CURLOPT_POST 47
 #define CURLOPT_POSTFIELDSIZE 60
 #define CURLOPT_ACCEPT_ENCODING 10102
+#define CURLOPT_IPRESOLVE 113
+#define CURL_IPRESOLVE_V4 1L
 #define CURLINFO_RESPONSE_CODE 0x200002
+
+static const char *curl_code_hint(int code) {
+    switch (code) {
+        case 6:  return "dns_resolve_failed";
+        case 7:  return "connect_failed";
+        case 28: return "operation_timedout";
+        case 35: return "ssl_connect_error";
+        case 52: return "empty_reply";
+        case 56: return "recv_error";
+        case 60: return "ssl_cacert";
+        default: return NULL;
+    }
+}
 
 struct resp_buf {
     char *data;
@@ -137,14 +152,12 @@ static int do_post(const char *url, const char *headersText, const char *body, l
     curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, out);
     curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, timeoutMs);
-    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, 15000L);
+    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, (timeoutMs > 0 && timeoutMs < 10000L) ? timeoutMs : 10000L);
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
-    /* X6 Pro OpenSSL 1.1.1l 的 TLS 1.3 JA3 指纹会被 B 站空间等接口 WAF 判 HTTP 412；
-     * 实机 curl --tlsv1.2 --tls-max 1.2 验证锁定 TLS 1.2 后返回 200 Bili-Status-Code: 0。 */
+    curl_easy_setopt(h, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
     curl_easy_setopt(h, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2 | CURL_SSLVERSION_MAX_TLSv1_2);
-    /* Accept-Encoding 不再协商：A-E 头会命中 article/view 等接口的风控连接拒绝（2026-10-04 实测），JSON 无压缩需求 */
-    /* curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, ""); */
+    curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");
     if (insecure) {
         curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 0L);
         curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 0L);
@@ -160,6 +173,8 @@ static int do_post(const char *url, const char *headersText, const char *body, l
     } else {
         char tmp[128];
         const char *msg = curl_easy_strerror(code);
+        const char *hint = curl_code_hint(code);
+        if (hint && (!msg || strcmp(msg, "Error") == 0)) msg = hint;
         snprintf(tmp, sizeof(tmp), "curl#%d: %s", code, msg ? msg : "unknown");
         *errMsg = dup_str(tmp);
     }
@@ -206,14 +221,12 @@ static int do_get(const char *url, const char *headersText, long timeoutMs, int 
     curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, out);
     curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, timeoutMs);
-    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, 15000L);
+    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, (timeoutMs > 0 && timeoutMs < 10000L) ? timeoutMs : 10000L);
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
-    /* X6 Pro OpenSSL 1.1.1l 的 TLS 1.3 JA3 指纹会被 B 站空间等接口 WAF 判 HTTP 412；
-     * 实机 curl --tlsv1.2 --tls-max 1.2 验证锁定 TLS 1.2 后返回 200 Bili-Status-Code: 0。 */
+    curl_easy_setopt(h, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
     curl_easy_setopt(h, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2 | CURL_SSLVERSION_MAX_TLSv1_2);
-    /* Accept-Encoding 不再协商：A-E 头会命中 article/view 等接口的风控连接拒绝（2026-10-04 实测），JSON 无压缩需求 */
-    /* curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, ""); */
+    curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");
     if (insecure) {
         curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 0L);
         curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 0L);
@@ -229,6 +242,8 @@ static int do_get(const char *url, const char *headersText, long timeoutMs, int 
     } else {
         char tmp[128];
         const char *msg = curl_easy_strerror(code);
+        const char *hint = curl_code_hint(code);
+        if (hint && (!msg || strcmp(msg, "Error") == 0)) msg = hint;
         snprintf(tmp, sizeof(tmp), "curl#%d: %s", code, msg ? msg : "unknown");
         *errMsg = dup_str(tmp);
     }
