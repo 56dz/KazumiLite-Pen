@@ -598,7 +598,8 @@ import {
 import {
   formatBytes, toFilePlayUrl,
   loadVideoCache, saveVideoCache, findCachedEpisode, listCachedEpisodesForAnime,
-  verifyVideoCacheItems, removeVideoCacheItem, startEpisodeOfflineDownload
+  verifyVideoCacheItems, removeVideoCacheItem, startEpisodeOfflineDownload,
+  cleanupOrphanTmpFiles
 } from '../../services/kazumi/offline_cache.js';
 import { loadHttpJson } from '../../services/net.js';
 import { launchBuiltinPlayer, playWithSystemPlayer } from '../../services/player.js';
@@ -941,6 +942,7 @@ export default {
       const rawVc = await loadVideoCache();
       this.videoCacheList = verifyVideoCacheItems(rawVc, mod);
       if (this.videoCacheList.length !== rawVc.length) saveVideoCache(this.videoCacheList);
+      cleanupOrphanTmpFiles(mod, []);
       this.enqueueCoversFromList(this.collectPinnedCovers(), 30);
       this.searchHistory = await loadSearchHistory();
       this.rules = sortRulesByPerformance(await loadRules());

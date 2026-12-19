@@ -44,7 +44,7 @@ import {
   OFFLINE_CACHE_DIR, formatBytes, toFilePlayUrl,
   resolveDownloadPlan,
   parseM3u8Segments, findCachedEpisode, listCachedEpisodesForAnime,
-  verifyVideoCacheItems, startEpisodeOfflineDownload
+  verifyVideoCacheItems, startEpisodeOfflineDownload, cleanupOrphanTmpFiles
 } from '../src/services/kazumi/offline_cache.js';
 import {
   COVER_CACHE_DIR, coverPathForUrl, resolveCoverSrc,
@@ -540,5 +540,39 @@ const scWithRoads = pushAnimeStreamCache([], {
 assert.equal(scWithRoads.length, 1);
 assert.equal(scWithRoads[0].sources[0].chaptersAt, 123456);
 assert.equal(scWithRoads[0].sources[0].roads[0].episodes[0].name, '第01集');
+
+// 18. 回归测试：hardwareModel/boardModel 识别多机型 & 孤儿 .tmp 文件清理
+{
+  const p5Hw = buildProfile({ env: { width: 960, height: 266, model: '' }, hardwareModel: 'P5', boardModel: 'linux,dummy-virt' });
+  assert.equal(p5Hw.name, 'p5');
+  assert.equal(p5Hw.planeId, -1);
+  assert.equal(p5Hw.barOverlay, true);
+
+  const x7Hw = buildProfile({ env: { width: 960, height: 266, model: '' }, hardwareModel: 'X7', boardModel: 'Orange-3562' });
+  assert.equal(x7Hw.name, 'x7');
+  assert.equal(x7Hw.planeId, -1);
+  assert.equal(x7Hw.swScale, 2);
+  assert.equal(x7Hw.barOverlay, true);
+
+  const x7pHw = buildProfile({ env: { width: 936, height: 280, model: '' }, hardwareModel: 'X7 Pro', boardModel: 'YDPY02' });
+  assert.equal(x7pHw.name, 'x7p');
+  assert.equal(x7pHw.logical.width, 936);
+  assert.equal(x7pHw.logical.height, 280);
+  assert.equal(x7pHw.planeId, -1);
+  assert.equal(x7pHw.swScale, 2);
+  assert.equal(x7pHw.panelXOffset, 0);
+
+  const removedFiles = [];
+  const tmpMod = {
+    listDir: () => ['keep.mp4', 'active.mp4.tmp', 'orphan1.mp4.tmp', 'orphan2.ts.TMP', 'notes.txt'],
+    removeFile: (p) => { removedFiles.push(p); return true; }
+  };
+  const removedCount = cleanupOrphanTmpFiles(tmpMod, [{ localPath: OFFLINE_CACHE_DIR + '/active.mp4' }]);
+  assert.equal(removedCount, 2);
+  assert.deepEqual(removedFiles, [
+    OFFLINE_CACHE_DIR + '/orphan1.mp4.tmp',
+    OFFLINE_CACHE_DIR + '/orphan2.ts.TMP'
+  ]);
+}
 
 console.log('ALL KAZUMILITE TESTS PASSED (4 devices + frosted UI + system player + BT route + per-anime speedtest + collects + caches)');

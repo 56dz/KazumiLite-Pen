@@ -450,7 +450,9 @@ export default {
       this.rateOpen = false;
       try { await playerStop(); } catch (e) {}
 
-      const p = await ensureProfile();
+      let hw = { hardwareModel: '', boardModel: '' };
+      try { hw = await getHardwareInfo(); } catch (e) {}
+      const p = await ensureProfile({ hw });
       if (this._sessionGen !== gen) return;
       this.profile = p;
       if (p && p.logical) {
@@ -458,8 +460,6 @@ export default {
         this.screenH = p.logical.height;
       }
 
-      let hw = { hardwareModel: '', boardModel: '' };
-      try { hw = await getHardwareInfo(); } catch (e) {}
       let btMac = '';
       try { btMac = await getConnectedBluetoothMac(); } catch (e2) {}
       if (this._sessionGen !== gen) return;

@@ -25,9 +25,12 @@
 #include <jsmodules/JSCModuleExtension.h>
 #include <quickjs/quickjs.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -807,41 +810,247 @@ static JSValue js_cancel_all(JSContext *ctx, JSValueConst this_val, int argc, JS
     return JS_UNDEFINED;
 }
 
-/* ---------------- A2DP 蓝牙耳机探测（参照 BiliNext player.c + jsapi_player2.c） ---------------- */
-#define BT_LIST_CMD "/usr/bin/bluealsa-aplay -L 2>/dev/null"
+/* ---------------- A2DP 蓝牙耳机探测（无阻塞：前置短路 + posix_spawn 硬超时 + 2s TTL 缓存） ---------------- */
+#define BT_APLAY_PATH "/usr/bin/bluealsa-aplay"
 #define BTCTL_PATH "/usr/bin/bluetoothctl"
 #define BT_MAX_DEVS 8
+#define BT_CMD_TIMEOUT_MS 350
+#define BT_TOTAL_BUDGET_MS 480
 
-static int bt_dev_is_connected_sink(const char *mac) {
-    char cmd[192];
-    char line[256];
-    FILE *fp;
+extern char **environ;
+static char *g_bt_min_env[] = {
+    (char *)"PATH=/usr/bin:/bin:/sbin:/usr/sbin",
+    (char *)"LD_LIBRARY_PATH=/usr/lib:/lib",
+    (char *)"HOME=/tmp",
+    NULL
+};
+
+static int64_t bt_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+static void bt_sleep_ms(int ms) {
+    struct timespec ts;
+    if (ms <= 0) return;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+}
+
+static int bt_proc_running(const char *name) {
+    DIR *dir;
+    struct dirent *ent;
+    if (!name || !name[0]) return 0;
+    dir = opendir("/proc");
+    if (!dir) return 0;
+    while ((ent = readdir(dir)) != NULL) {
+        char path[64];
+        char comm[64];
+        int fd;
+        ssize_t n;
+        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+        snprintf(path, sizeof(path), "/proc/%s/comm", ent->d_name);
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        n = read(fd, comm, sizeof(comm) - 1);
+        close(fd);
+        if (n <= 0) continue;
+        comm[n] = '\0';
+        while (n > 0 && (comm[n - 1] == '\n' || comm[n - 1] == '\r')) comm[--n] = '\0';
+        if (strcmp(comm, name) == 0) {
+            closedir(dir);
+            return 1;
+        }
+    }
+    closedir(dir);
+    return 0;
+}
+
+static int bt_has_hci_adapter(void) {
+    DIR *dir = opendir("/sys/class/bluetooth");
+    struct dirent *ent;
+    int found = 0;
+    if (!dir) return 0;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strncmp(ent->d_name, "hci", 3) == 0 && ent->d_name[3] >= '0' && ent->d_name[3] <= '9') {
+            found = 1;
+            break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
+static int bt_subsystem_ready(void) {
+    if (!bt_has_hci_adapter()) return 0;
+    if (access("/var/run/dbus/system_bus_socket", F_OK) != 0 &&
+        access("/run/dbus/system_bus_socket", F_OK) != 0) {
+        return 0;
+    }
+    if (!bt_proc_running("bluetoothd")) return 0;
+    return 1;
+}
+
+static int bt_remaining_ms(int64_t deadline) {
+    int64_t rem = deadline - bt_now_ms();
+    if (rem <= 0) return 0;
+    return (rem > BT_CMD_TIMEOUT_MS) ? BT_CMD_TIMEOUT_MS : (int)rem;
+}
+
+/* 使用 posix_spawn + 非阻塞管道 + 硬超时 + SIGKILL 执行外部命令，绝不改写 SIGCHLD。 */
+static int bt_run_cmd(char *const argv[], char *out, int out_cap, int timeout_ms) {
+    int pipefd[2] = {-1, -1};
+    posix_spawn_file_actions_t fa;
+    pid_t pid = -1;
+    int rc;
+    int64_t t0;
+    int64_t deadline;
+    char **envp;
+    int total = 0;
+    int timed_out = 0;
+
+    if (!argv || !argv[0]) return -1;
+    if (timeout_ms <= 0) timeout_ms = BT_CMD_TIMEOUT_MS;
+    t0 = bt_now_ms();
+    deadline = t0 + timeout_ms;
+
+    envp = environ;
+    if (!envp || !envp[0] || !strchr(envp[0], '=')) {
+        envp = g_bt_min_env;
+    }
+
+    if (out && out_cap > 0) {
+        out[0] = '\0';
+        if (pipe(pipefd) != 0) {
+            out = NULL;
+            out_cap = 0;
+        }
+    }
+
+    if (posix_spawn_file_actions_init(&fa) != 0) {
+        if (pipefd[0] >= 0) close(pipefd[0]);
+        if (pipefd[1] >= 0) close(pipefd[1]);
+        return -1;
+    }
+    if (out && out_cap > 0) {
+        posix_spawn_file_actions_adddup2(&fa, pipefd[1], STDOUT_FILENO);
+        posix_spawn_file_actions_adddup2(&fa, pipefd[1], STDERR_FILENO);
+        posix_spawn_file_actions_addclose(&fa, pipefd[0]);
+        posix_spawn_file_actions_addclose(&fa, pipefd[1]);
+    } else {
+        posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    }
+
+    rc = posix_spawn(&pid, argv[0], &fa, NULL, argv, envp);
+    posix_spawn_file_actions_destroy(&fa);
+    if (rc != 0) {
+        if (pipefd[0] >= 0) close(pipefd[0]);
+        if (pipefd[1] >= 0) close(pipefd[1]);
+        return -1;
+    }
+    if (pipefd[1] >= 0) close(pipefd[1]);
+
+    if (out && out_cap > 0) {
+        int fl = fcntl(pipefd[0], F_GETFL, 0);
+        if (fl >= 0) fcntl(pipefd[0], F_SETFL, fl | O_NONBLOCK);
+        for (;;) {
+            char tmp[256];
+            ssize_t n = read(pipefd[0], tmp, sizeof(tmp));
+            if (n > 0) {
+                if (total < out_cap - 1) {
+                    int cp = (int)n;
+                    if (total + cp > out_cap - 1) cp = out_cap - 1 - total;
+                    memcpy(out + total, tmp, (size_t)cp);
+                    total += cp;
+                }
+                continue;
+            }
+            if (n == 0) break;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (bt_now_ms() >= deadline) {
+                    timed_out = 1;
+                    break;
+                }
+                bt_sleep_ms(2);
+                continue;
+            }
+            break;
+        }
+        out[total] = '\0';
+        close(pipefd[0]);
+    }
+
+    if (timed_out) {
+        kill(pid, SIGKILL);
+        waitpid(pid, NULL, WNOHANG);
+        return -1;
+    }
+
+    for (;;) {
+        int status = 0;
+        pid_t w = waitpid(pid, &status, WNOHANG);
+        if (w == pid) {
+            return WIFEXITED(status) ? WEXITSTATUS(status) : 0;
+        }
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            if (errno == ECHILD) return 0; /* 宿主 SIGCHLD=SIG_IGN 已自动回收 */
+            return -1;
+        }
+        if (bt_now_ms() >= deadline) {
+            kill(pid, SIGKILL);
+            waitpid(pid, NULL, WNOHANG);
+            return -1;
+        }
+        bt_sleep_ms(2);
+    }
+}
+
+static int bt_dev_is_connected_sink(const char *mac, int64_t deadline) {
+    char buf[4096];
+    char *argv[4];
+    int timeout_ms;
     int connected = 0;
     int sink = 0;
     if (!mac || !mac[0]) return 0;
-    snprintf(cmd, sizeof(cmd), "%s info '%s' 2>/dev/null", BTCTL_PATH, mac);
-    fp = popen(cmd, "r");
-    if (!fp) return 0;
-    while (fgets(line, sizeof(line), fp)) {
-        if (strstr(line, "Connected: yes")) connected = 1;
-        else if (strstr(line, "Audio Sink")) sink = 1;
-    }
-    pclose(fp);
+    timeout_ms = bt_remaining_ms(deadline);
+    if (timeout_ms < 50) return 0;
+    argv[0] = (char *)BTCTL_PATH;
+    argv[1] = (char *)"info";
+    argv[2] = (char *)mac;
+    argv[3] = NULL;
+    buf[0] = '\0';
+    if (bt_run_cmd(argv, buf, (int)sizeof(buf), timeout_ms) < 0) return 0;
+    if (strstr(buf, "Connected: yes")) connected = 1;
+    if (strstr(buf, "Audio Sink")) sink = 1;
     return (connected && sink) ? 1 : 0;
 }
 
-static int detect_bt_pcm_bluez(char *out, int n) {
+static int detect_bt_pcm_bluez(char *out, int n, int64_t deadline) {
     char macs[BT_MAX_DEVS][24];
     int n_mac = 0;
     int i;
-    char cmd[192];
-    char line[256];
-    FILE *fp;
+    char buf[4096];
+    char *line;
+    char *saveptr = NULL;
+    char *argv[3];
+    int timeout_ms;
 
-    snprintf(cmd, sizeof(cmd), "%s devices 2>/dev/null", BTCTL_PATH);
-    fp = popen(cmd, "r");
-    if (!fp) return -1;
-    while (fgets(line, sizeof(line), fp) && n_mac < BT_MAX_DEVS) {
+    timeout_ms = bt_remaining_ms(deadline);
+    if (timeout_ms < 50) return -1;
+    argv[0] = (char *)BTCTL_PATH;
+    argv[1] = (char *)"devices";
+    argv[2] = NULL;
+    buf[0] = '\0';
+    if (bt_run_cmd(argv, buf, (int)sizeof(buf), timeout_ms) < 0) return -1;
+
+    for (line = strtok_r(buf, "\r\n", &saveptr);
+         line != NULL && n_mac < BT_MAX_DEVS;
+         line = strtok_r(NULL, "\r\n", &saveptr)) {
         char mac[24];
         if (strncmp(line, "Device ", 7) != 0) continue;
         if (sscanf(line + 7, "%23s", mac) != 1) continue;
@@ -849,10 +1058,10 @@ static int detect_bt_pcm_bluez(char *out, int n) {
         snprintf(macs[n_mac], sizeof(macs[n_mac]), "%s", mac);
         n_mac++;
     }
-    pclose(fp);
 
     for (i = 0; i < n_mac; i++) {
-        if (!bt_dev_is_connected_sink(macs[i])) continue;
+        if (bt_remaining_ms(deadline) < 50) break;
+        if (!bt_dev_is_connected_sink(macs[i], deadline)) continue;
         snprintf(out, (size_t)n, "bluealsa:DEV=%s,PROFILE=a2dp", macs[i]);
         return 0;
     }
@@ -860,15 +1069,30 @@ static int detect_bt_pcm_bluez(char *out, int n) {
 }
 
 static int detect_bt_pcm(char *out, int n) {
-    FILE *fp;
-    char line[256];
+    char buf[4096];
+    char *line;
+    char *saveptr = NULL;
+    char *argv[3];
+    int64_t deadline;
+    int timeout_ms;
+
     if (!out || n <= 0) return -1;
     out[0] = '\0';
-    fp = popen(BT_LIST_CMD, "r");
-    if (fp) {
-        while (fgets(line, sizeof(line), fp)) {
-            char *p = strstr(line, "bluealsa:");
-            if (p) {
+    if (!bt_subsystem_ready()) return -1;
+
+    deadline = bt_now_ms() + BT_TOTAL_BUDGET_MS;
+    timeout_ms = bt_remaining_ms(deadline);
+    if (timeout_ms >= 50 && access(BT_APLAY_PATH, X_OK) == 0) {
+        argv[0] = (char *)BT_APLAY_PATH;
+        argv[1] = (char *)"-L";
+        argv[2] = NULL;
+        buf[0] = '\0';
+        if (bt_run_cmd(argv, buf, (int)sizeof(buf), timeout_ms) >= 0) {
+            for (line = strtok_r(buf, "\r\n", &saveptr);
+                 line != NULL;
+                 line = strtok_r(NULL, "\r\n", &saveptr)) {
+                char *p = strstr(line, "bluealsa:");
+                if (!p) continue;
                 char *end = p;
                 char cand[256];
                 size_t len;
@@ -879,48 +1103,57 @@ static int detect_bt_pcm(char *out, int n) {
                 cand[len] = '\0';
                 if (!strstr(cand, "PROFILE=a2dp") && !strstr(cand, "PROFILE=A2DP")) continue;
                 memcpy(out, cand, len + 1);
-                pclose(fp);
                 return 0;
             }
         }
-        pclose(fp);
     }
-    if (detect_bt_pcm_bluez(out, n) == 0) {
+    if (access(BTCTL_PATH, X_OK) == 0 && detect_bt_pcm_bluez(out, n, deadline) == 0) {
         return 0;
     }
     return -1;
 }
 
-/* btStatus() —— 检测当前是否连接 A2DP 蓝牙耳机，返回 { ok:true, connected, pcm, mac }。 */
+/* btStatus() —— 检测当前是否连接 A2DP 蓝牙耳机（2s TTL 缓存），返回 { ok:true, connected, pcm, mac }。 */
 static JSValue js_bt_status(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    char pcm[128];
-    char mac[32];
-    int ok;
+    static int64_t s_last_ms = 0;
+    static int s_cached_ok = 0;
+    static char s_cached_pcm[128] = {0};
+    static char s_cached_mac[32] = {0};
+    int64_t now = bt_now_ms();
     JSValue res;
     (void)this_val;
     (void)argc;
     (void)argv;
 
-    pcm[0] = '\0';
-    mac[0] = '\0';
-    ok = (detect_bt_pcm(pcm, (int)sizeof(pcm)) == 0 && pcm[0] != '\0');
-    if (ok) {
-        const char *dev = strstr(pcm, "DEV=");
-        if (dev) {
-            const char *s = dev + 4;
-            int n = 0;
-            while (s[n] && s[n] != ',' && s[n] != ' ' && n < (int)sizeof(mac) - 1) {
-                mac[n] = s[n];
-                n++;
+    if (s_last_ms == 0 || (now - s_last_ms) >= 2000) {
+        char pcm[128];
+        char mac[32];
+        int ok;
+        pcm[0] = '\0';
+        mac[0] = '\0';
+        ok = (detect_bt_pcm(pcm, (int)sizeof(pcm)) == 0 && pcm[0] != '\0');
+        if (ok) {
+            const char *dev = strstr(pcm, "DEV=");
+            if (dev) {
+                const char *s = dev + 4;
+                int k = 0;
+                while (s[k] && s[k] != ',' && s[k] != ' ' && k < (int)sizeof(mac) - 1) {
+                    mac[k] = s[k];
+                    k++;
+                }
+                mac[k] = '\0';
             }
-            mac[n] = '\0';
         }
+        s_cached_ok = (ok && mac[0] != '\0') ? 1 : 0;
+        snprintf(s_cached_pcm, sizeof(s_cached_pcm), "%s", pcm);
+        snprintf(s_cached_mac, sizeof(s_cached_mac), "%s", mac);
+        s_last_ms = now;
     }
     res = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, res, "ok", JS_NewBool(ctx, 1));
-    JS_SetPropertyStr(ctx, res, "connected", JS_NewBool(ctx, ok && mac[0] != '\0'));
-    JS_SetPropertyStr(ctx, res, "pcm", JS_NewString(ctx, pcm));
-    JS_SetPropertyStr(ctx, res, "mac", JS_NewString(ctx, mac));
+    JS_SetPropertyStr(ctx, res, "connected", JS_NewBool(ctx, s_cached_ok));
+    JS_SetPropertyStr(ctx, res, "pcm", JS_NewString(ctx, s_cached_pcm));
+    JS_SetPropertyStr(ctx, res, "mac", JS_NewString(ctx, s_cached_mac));
     return res;
 }
 
@@ -989,6 +1222,27 @@ static JSValue js_ensure_dir(JSContext *ctx, JSValueConst this_val, int argc, JS
     rc = mkdir_p(p);
     JS_FreeCString(ctx, p);
     return JS_NewBool(ctx, rc == 0);
+}
+
+static JSValue js_list_dir(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    const char *p;
+    DIR *dir;
+    struct dirent *ent;
+    JSValue arr = JS_NewArray(ctx);
+    uint32_t idx = 0;
+    (void)this_val;
+    if (argc < 1) return arr;
+    p = JS_ToCString(ctx, argv[0]);
+    if (!p) return arr;
+    dir = opendir(p);
+    JS_FreeCString(ctx, p);
+    if (!dir) return arr;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        JS_SetPropertyUint32(ctx, arr, idx++, JS_NewString(ctx, ent->d_name));
+    }
+    closedir(dir);
+    return arr;
 }
 
 static JSValue js_file_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -1444,6 +1698,7 @@ static int httpjson_module_init(JSContext *ctx, JSModuleDef *m) {
     JS_SetPropertyStr(ctx, def, "getBinary", JS_NewCFunction(ctx, js_get_binary, "getBinary", 3));
     JS_SetPropertyStr(ctx, def, "btStatus", JS_NewCFunction(ctx, js_bt_status, "btStatus", 0));
     JS_SetPropertyStr(ctx, def, "ensureDir", JS_NewCFunction(ctx, js_ensure_dir, "ensureDir", 1));
+    JS_SetPropertyStr(ctx, def, "listDir", JS_NewCFunction(ctx, js_list_dir, "listDir", 1));
     JS_SetPropertyStr(ctx, def, "fileInfo", JS_NewCFunction(ctx, js_file_info, "fileInfo", 1));
     JS_SetPropertyStr(ctx, def, "removeFile", JS_NewCFunction(ctx, js_remove_file, "removeFile", 1));
     JS_SetPropertyStr(ctx, def, "startDownload", JS_NewCFunction(ctx, js_start_download, "startDownload", 3));
@@ -1460,6 +1715,7 @@ static int httpjson_module_init(JSContext *ctx, JSModuleDef *m) {
     JS_SetModuleExport(ctx, m, "getBinary", JS_NewCFunction(ctx, js_get_binary, "getBinary", 3));
     JS_SetModuleExport(ctx, m, "btStatus", JS_NewCFunction(ctx, js_bt_status, "btStatus", 0));
     JS_SetModuleExport(ctx, m, "ensureDir", JS_NewCFunction(ctx, js_ensure_dir, "ensureDir", 1));
+    JS_SetModuleExport(ctx, m, "listDir", JS_NewCFunction(ctx, js_list_dir, "listDir", 1));
     JS_SetModuleExport(ctx, m, "fileInfo", JS_NewCFunction(ctx, js_file_info, "fileInfo", 1));
     JS_SetModuleExport(ctx, m, "removeFile", JS_NewCFunction(ctx, js_remove_file, "removeFile", 1));
     JS_SetModuleExport(ctx, m, "startDownload", JS_NewCFunction(ctx, js_start_download, "startDownload", 3));
@@ -1483,6 +1739,7 @@ static JSModuleDef *httpjson_module_load(JSContext *ctx, const char *moduleName)
         JS_AddModuleExport(ctx, m, "getBinary");
         JS_AddModuleExport(ctx, m, "btStatus");
         JS_AddModuleExport(ctx, m, "ensureDir");
+        JS_AddModuleExport(ctx, m, "listDir");
         JS_AddModuleExport(ctx, m, "fileInfo");
         JS_AddModuleExport(ctx, m, "removeFile");
         JS_AddModuleExport(ctx, m, "startDownload");

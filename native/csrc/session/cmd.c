@@ -1,5 +1,6 @@
 #include "cmd.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -989,45 +990,117 @@ int pb2_force_sound(void) {
  */
 
 #define PB2_BTCTL "/usr/bin/bluetoothctl"
-#define PB2_BT_LIST_CMD "/usr/bin/bluealsa-aplay -L 2>/dev/null"
+#define PB2_BLUEALSA_APLAY "/usr/bin/bluealsa-aplay"
 #define PB2_BT_MAX_DEVS 8
+#define PB2_BT_CMD_TIMEOUT_MS 350
+#define PB2_BT_TOTAL_BUDGET_MS 480
+
+/* 前置快速短路：检查是否有 hci* 控制器、system dbus socket 和运行中的 bluetoothd。
+ * 未就绪时 0ms 直接返回 0，绝不 fork/spawn bluetoothctl。 */
+static int bt_proc_running(const char *name) {
+    DIR *dir;
+    struct dirent *ent;
+    if (!name || !name[0]) return 0;
+    dir = opendir("/proc");
+    if (!dir) return 0;
+    while ((ent = readdir(dir)) != NULL) {
+        char path[64];
+        char comm[64];
+        int fd;
+        ssize_t n;
+        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+        snprintf(path, sizeof(path), "/proc/%s/comm", ent->d_name);
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        n = read(fd, comm, sizeof(comm) - 1);
+        close(fd);
+        if (n <= 0) continue;
+        comm[n] = '\0';
+        while (n > 0 && (comm[n - 1] == '\n' || comm[n - 1] == '\r')) comm[--n] = '\0';
+        if (strcmp(comm, name) == 0) {
+            closedir(dir);
+            return 1;
+        }
+    }
+    closedir(dir);
+    return 0;
+}
+
+static int bt_has_hci_adapter(void) {
+    DIR *dir = opendir("/sys/class/bluetooth");
+    struct dirent *ent;
+    int found = 0;
+    if (!dir) return 0;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strncmp(ent->d_name, "hci", 3) == 0 && ent->d_name[3] >= '0' && ent->d_name[3] <= '9') {
+            found = 1;
+            break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
+static int bt_subsystem_ready(void) {
+    if (!bt_has_hci_adapter()) return 0;
+    if (access("/var/run/dbus/system_bus_socket", F_OK) != 0 &&
+        access("/run/dbus/system_bus_socket", F_OK) != 0) {
+        return 0;
+    }
+    if (!bt_proc_running("bluetoothd")) return 0;
+    return 1;
+}
+
+static int bt_remaining_ms(int64_t deadline) {
+    int64_t rem = deadline - pb2_now_ms();
+    if (rem <= 0) return 0;
+    return (rem > PB2_BT_CMD_TIMEOUT_MS) ? PB2_BT_CMD_TIMEOUT_MS : (int)rem;
+}
 
 /* 单台设备是否「已连接 + 有 A2DP Sink」→ 1/0 */
-static int bt_dev_is_connected_sink(const char *mac) {
-    char cmd[192];
-    char line[256];
-    FILE *fp;
+static int bt_dev_is_connected_sink(const char *mac, int64_t deadline) {
+    char buf[4096];
+    int timeout_ms;
+    char *argv[4];
     int connected = 0;
     int sink = 0;
 
     if (!mac || !mac[0]) return 0;
-    snprintf(cmd, sizeof(cmd), "%s info '%s' 2>/dev/null", PB2_BTCTL, mac);
-    fp = popen(cmd, "r");
-    if (!fp) return 0;
-    while (fgets(line, sizeof(line), fp)) {
-        if (strstr(line, "Connected: yes")) {
-            connected = 1;
-        } else if (strstr(line, "Audio Sink")) {
-            sink = 1;
-        }
-    }
-    pclose(fp);
+    timeout_ms = bt_remaining_ms(deadline);
+    if (timeout_ms < 50) return 0;
+    argv[0] = (char *)PB2_BTCTL;
+    argv[1] = (char *)"info";
+    argv[2] = (char *)mac;
+    argv[3] = NULL;
+    buf[0] = '\0';
+    if (pb2_run(argv, buf, (int)sizeof(buf), timeout_ms) < 0) return 0;
+    if (strstr(buf, "Connected: yes")) connected = 1;
+    if (strstr(buf, "Audio Sink")) sink = 1;
     return (connected && sink) ? 1 : 0;
 }
 
 /* BlueZ 回退：扫已配对设备，挑第一台「已连接 + A2DP Sink」 */
-static int bt_detect_via_bluez(char *out, int out_cap) {
+static int bt_detect_via_bluez(char *out, int out_cap, int64_t deadline) {
     char macs[PB2_BT_MAX_DEVS][24];
     int n_mac = 0;
     int i;
-    char cmd[192];
-    char line[256];
-    FILE *fp;
+    char buf[4096];
+    char *line;
+    char *saveptr = NULL;
+    char *argv[3];
+    int timeout_ms;
 
-    snprintf(cmd, sizeof(cmd), "%s devices 2>/dev/null", PB2_BTCTL);
-    fp = popen(cmd, "r");
-    if (!fp) return -1;
-    while (fgets(line, sizeof(line), fp) && n_mac < PB2_BT_MAX_DEVS) {
+    timeout_ms = bt_remaining_ms(deadline);
+    if (timeout_ms < 50) return -1;
+    argv[0] = (char *)PB2_BTCTL;
+    argv[1] = (char *)"devices";
+    argv[2] = NULL;
+    buf[0] = '\0';
+    if (pb2_run(argv, buf, (int)sizeof(buf), timeout_ms) < 0) return -1;
+
+    for (line = strtok_r(buf, "\r\n", &saveptr);
+         line != NULL && n_mac < PB2_BT_MAX_DEVS;
+         line = strtok_r(NULL, "\r\n", &saveptr)) {
         /* 形如 "Device B0:A3:F2:AD:7E:FA Redmi Buds 6" */
         char mac[24];
         if (strncmp(line, "Device ", 7) != 0) continue;
@@ -1037,10 +1110,10 @@ static int bt_detect_via_bluez(char *out, int out_cap) {
         snprintf(macs[n_mac], sizeof(macs[n_mac]), "%s", mac);
         n_mac++;
     }
-    pclose(fp); /* 先关外层 pipe 再逐台 info，避免嵌套 popen 管道缠绕 */
 
     for (i = 0; i < n_mac; i++) {
-        if (!bt_dev_is_connected_sink(macs[i])) continue;
+        if (bt_remaining_ms(deadline) < 50) break;
+        if (!bt_dev_is_connected_sink(macs[i], deadline)) continue;
         snprintf(out, (size_t)out_cap, "bluealsa:DEV=%s,PROFILE=a2dp", macs[i]);
         return 0;
     }
@@ -1048,35 +1121,44 @@ static int bt_detect_via_bluez(char *out, int out_cap) {
 }
 
 int pb2_bt_pcm_detect(char *out, int out_cap) {
-    FILE *fp;
-    char line[256];
+    char buf[4096];
+    char *line;
+    char *saveptr = NULL;
+    char *argv[3];
+    int64_t deadline;
+    int timeout_ms;
+    int saw_sco = 0;
 
     if (!out || out_cap <= 0) return -1;
     out[0] = '\0';
 
-    /* ① 首选 bluealsa-aplay -L（拿到的是完整 PCM 名，最省事）
-     * 坑 4（X7 Pro 真机工单 #4）：bluealsa-aplay -L 在 X7 Pro 上不会崩溃，
-     * 但会同时列出 PROFILE=sco（通话 8k/16k 单声道）和 PROFILE=a2dp，且 sco
-     * 常排在第一行！旧代码命中第一条 "bluealsa:" 就直接返回，导致误选 SCO：
-     * 音质变成通话单声道、AVRCP 音量失效、且触发约 1.3s 额外音画不同步。
-     * 必须只接受 PROFILE=a2dp，跳过 sco；若列表里无 a2dp 则走 BlueZ 回退。 */
-    fp = popen(PB2_BT_LIST_CMD, "r");
-    if (fp) {
-        int saw_sco = 0;
-        while (fgets(line, sizeof(line), fp)) {
-            char *p = strstr(line, "bluealsa:");
-            if (p) {
+    if (!bt_subsystem_ready()) {
+        return -1;
+    }
+
+    deadline = pb2_now_ms() + PB2_BT_TOTAL_BUDGET_MS;
+
+    /* ① 首选 bluealsa-aplay -L（拿到的是完整 PCM 名，只接受 PROFILE=a2dp，跳过 sco） */
+    timeout_ms = bt_remaining_ms(deadline);
+    if (timeout_ms >= 50 && access(PB2_BLUEALSA_APLAY, X_OK) == 0) {
+        argv[0] = (char *)PB2_BLUEALSA_APLAY;
+        argv[1] = (char *)"-L";
+        argv[2] = NULL;
+        buf[0] = '\0';
+        if (pb2_run(argv, buf, (int)sizeof(buf), timeout_ms) >= 0) {
+            for (line = strtok_r(buf, "\r\n", &saveptr);
+                 line != NULL;
+                 line = strtok_r(NULL, "\r\n", &saveptr)) {
+                char *p = strstr(line, "bluealsa:");
+                if (!p) continue;
                 char *end = p;
                 char cand[256];
                 size_t len;
-                while (*end && *end != ' ' && *end != '\n' && *end != '\r' &&
-                       *end != '\t') {
+                while (*end && *end != ' ' && *end != '\n' && *end != '\r' && *end != '\t') {
                     end++;
                 }
                 len = (size_t)(end - p);
-                if (len == 0 || len >= sizeof(cand) || (int)len >= out_cap) {
-                    continue;
-                }
+                if (len == 0 || len >= sizeof(cand) || (int)len >= out_cap) continue;
                 memcpy(cand, p, len);
                 cand[len] = '\0';
                 if (!strstr(cand, "PROFILE=a2dp") && !strstr(cand, "PROFILE=A2DP")) {
@@ -1086,19 +1168,17 @@ int pb2_bt_pcm_detect(char *out, int out_cap) {
                     continue;
                 }
                 memcpy(out, cand, len + 1);
-                pclose(fp);
                 pb2_logf("bt: pcm via bluealsa-aplay -L -> %s", out);
                 return 0;
             }
-        }
-        pclose(fp);
-        if (saw_sco) {
-            pb2_logf("bt: bluealsa-aplay -L only listed SCO, fallback to bluetoothctl A2DP");
+            if (saw_sco) {
+                pb2_logf("bt: bluealsa-aplay -L only listed SCO, fallback to bluetoothctl A2DP");
+            }
         }
     }
 
-    /* ② 回退 BlueZ（本机 bluealsa-aplay -L 会崩，这是实际生效的路径） */
-    if (bt_detect_via_bluez(out, out_cap) == 0) {
+    /* ② 回退 BlueZ（带剩余超时预算） */
+    if (access(PB2_BTCTL, X_OK) == 0 && bt_detect_via_bluez(out, out_cap, deadline) == 0) {
         pb2_logf("bt: pcm via bluetoothctl -> %s", out);
         return 0;
     }
@@ -1108,36 +1188,36 @@ int pb2_bt_pcm_detect(char *out, int out_cap) {
 }
 
 int pb2_bt_name_detect(const char *mac, char *out, int out_cap) {
-    char cmd[192];
-    char line[256];
-    FILE *fp;
+    char buf[4096];
+    char *line;
+    char *saveptr = NULL;
+    char *argv[3];
 
     if (!mac || !mac[0] || !out || out_cap <= 0) return -1;
     out[0] = '\0';
-    snprintf(cmd, sizeof(cmd), "%s devices 2>/dev/null", PB2_BTCTL);
-    fp = popen(cmd, "r");
-    if (!fp) return -1;
-    while (fgets(line, sizeof(line), fp)) {
+    if (!bt_subsystem_ready() || access(PB2_BTCTL, X_OK) != 0) return -1;
+
+    argv[0] = (char *)PB2_BTCTL;
+    argv[1] = (char *)"devices";
+    argv[2] = NULL;
+    buf[0] = '\0';
+    if (pb2_run(argv, buf, (int)sizeof(buf), PB2_BT_CMD_TIMEOUT_MS) < 0) return -1;
+
+    for (line = strtok_r(buf, "\r\n", &saveptr);
+         line != NULL;
+         line = strtok_r(NULL, "\r\n", &saveptr)) {
         /* 形如 "Device B0:A3:F2:AD:7E:FA Redmi Buds 6" */
         char m[24];
         char *name;
-        char *nl;
         if (strncmp(line, "Device ", 7) != 0) continue;
         if (sscanf(line + 7, "%23s", m) != 1) continue;
         if (strcmp(m, mac) != 0) continue;
-        /* 名字在 MAC 之后，前导一个空格 */
         name = line + 7 + strlen(m);
         while (*name == ' ' || *name == '\t') name++;
-        nl = strchr(name, '\n');
-        if (nl) *nl = '\0';
-        nl = strchr(name, '\r');
-        if (nl) *nl = '\0';
         if (!name[0]) continue;
         snprintf(out, (size_t)out_cap, "%s", name);
-        pclose(fp);
         return 0;
     }
-    pclose(fp);
     return -1;
 }
 

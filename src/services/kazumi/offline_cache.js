@@ -212,6 +212,42 @@ export async function removeVideoCacheItem(item, modOverride) {
   }
 }
 
+export function cleanupOrphanTmpFiles(mod, activeItems) {
+  if (!mod || typeof mod.listDir !== 'function' || typeof mod.removeFile !== 'function') {
+    return 0;
+  }
+  let entries = [];
+  try {
+    const r = mod.listDir(OFFLINE_CACHE_DIR);
+    entries = Array.isArray(r) ? r : [];
+  } catch (e) {
+    return 0;
+  }
+  const activeSet = {};
+  const list = Array.isArray(activeItems) ? activeItems : [];
+  for (let i = 0; i < list.length; i++) {
+    const it = list[i];
+    if (!it) continue;
+    if (typeof it === 'string') {
+      activeSet[it] = 1;
+    } else if (it.localPath) {
+      const base = String(it.localPath).split('/').pop();
+      if (base) activeSet[base + '.tmp'] = 1;
+    }
+  }
+  let removed = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const name = String(entries[i] || '');
+    if (!name || !/\.tmp$/i.test(name)) continue;
+    if (activeSet[name]) continue;
+    try {
+      mod.removeFile(OFFLINE_CACHE_DIR + '/' + name);
+      removed++;
+    } catch (e) {}
+  }
+  return removed;
+}
+
 export async function startEpisodeOfflineDownload(opts) {
   const o = opts || {};
   const anime = o.anime || {};

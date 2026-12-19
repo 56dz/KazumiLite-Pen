@@ -115,7 +115,7 @@ if ($buildPlayer2) {
 }
 
 if ($Target -eq 'aarch64') {
-  foreach ($sub in @('arm64', 'arm64-y02_1')) {
+  foreach ($sub in @('arm64', 'arm64-y01', 'arm64-y01_1', 'arm64-y02', 'arm64-y02_1')) {
     $dstDir = Join-Path "$base\libs" $sub
     if (Test-Path $dstDir) {
       foreach ($so in @('libjsapi_player.so', 'libjsapi_httpjson.so', 'libjsapi_player2.so')) {

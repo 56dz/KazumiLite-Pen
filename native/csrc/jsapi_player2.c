@@ -972,10 +972,12 @@ static void read_hw_identity_once(const char **outBoard, const char **outOsBuild
     static char hwModel[32];
     if (!inited) {
         char osrel[1024];
+        char hostname[128];
         const char *m = "";
         board[0] = '\0';
         osBuild[0] = '\0';
         hwModel[0] = '\0';
+        hostname[0] = '\0';
         if (pb2_read_small_file("/proc/device-tree/model", board, sizeof(board)) <= 0) {
             pb2_read_small_file("/sys/firmware/devicetree/base/model", board, sizeof(board));
         }
@@ -984,13 +986,19 @@ static void read_hw_identity_once(const char **outBoard, const char **outOsBuild
         if (pb2_read_small_file("/etc/os-release", osrel, sizeof(osrel)) > 0) {
             extract_os_build_line(osrel, osBuild, sizeof(osBuild));
         }
-        m = match_hardware_label(board);
+        if (pb2_read_small_file("/etc/hostname", hostname, sizeof(hostname)) > 0) {
+            trim_ascii_tail(hostname);
+        }
+        if (board[0] && !hw_ci_strstr(board, "dummy-virt")) {
+            m = match_hardware_label(board);
+        }
         if (!m[0]) m = match_hardware_label(osrel);
+        if (!m[0]) m = match_hardware_label(hostname);
         if (m[0]) {
             snprintf(hwModel, sizeof(hwModel), "%s", m);
         }
         inited = 1;
-        pb2_logf("hw: board='%s' osBuild='%s' hwModel='%s'", board, osBuild, hwModel);
+        pb2_logf("hw: board='%s' osBuild='%s' hostname='%s' hwModel='%s'", board, osBuild, hostname, hwModel);
     }
     if (outBoard) *outBoard = board;
     if (outOsBuild) *outOsBuild = osBuild;
@@ -1252,33 +1260,44 @@ static JSValue js_dm_clear(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return mk_ok(ctx);
 }
 
-/* btStatus() —— 检测当前是否连接 A2DP 蓝牙耳机，返回 { ok:true, connected, pcm, mac }。 */
+/* btStatus() —— 检测当前是否连接 A2DP 蓝牙耳机（2s TTL 缓存），返回 { ok:true, connected, pcm, mac }。 */
 static JSValue js_bt_status(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    char pcm[128];
-    char mac[32];
-    int ok;
+    static int64_t s_last_ms = 0;
+    static int s_cached_ok = 0;
+    static char s_cached_pcm[128] = {0};
+    static char s_cached_mac[32] = {0};
+    int64_t now = pb2_now_ms();
     JSValue res;
     (void)this_val; (void)argc; (void)argv;
 
-    pcm[0] = '\0';
-    mac[0] = '\0';
-    ok = (pb2_bt_pcm_detect(pcm, (int)sizeof(pcm)) == 0 && pcm[0] != '\0');
-    if (ok) {
-        const char *dev = strstr(pcm, "DEV=");
-        if (dev) {
-            const char *s = dev + 4;
-            int n = 0;
-            while (s[n] && s[n] != ',' && s[n] != ' ' && n < (int)sizeof(mac) - 1) {
-                mac[n] = s[n];
-                n++;
+    if (s_last_ms == 0 || (now - s_last_ms) >= 2000) {
+        char pcm[128];
+        char mac[32];
+        int ok;
+        pcm[0] = '\0';
+        mac[0] = '\0';
+        ok = (pb2_bt_pcm_detect(pcm, (int)sizeof(pcm)) == 0 && pcm[0] != '\0');
+        if (ok) {
+            const char *dev = strstr(pcm, "DEV=");
+            if (dev) {
+                const char *s = dev + 4;
+                int n = 0;
+                while (s[n] && s[n] != ',' && s[n] != ' ' && n < (int)sizeof(mac) - 1) {
+                    mac[n] = s[n];
+                    n++;
+                }
+                mac[n] = '\0';
             }
-            mac[n] = '\0';
         }
+        s_cached_ok = (ok && mac[0] != '\0') ? 1 : 0;
+        snprintf(s_cached_pcm, sizeof(s_cached_pcm), "%s", pcm);
+        snprintf(s_cached_mac, sizeof(s_cached_mac), "%s", mac);
+        s_last_ms = now;
     }
     res = mk_ok(ctx);
-    mk_bool(ctx, "connected", ok && mac[0] != '\0', res);
-    mk_str(ctx, "pcm", pcm, res);
-    mk_str(ctx, "mac", mac, res);
+    mk_bool(ctx, "connected", s_cached_ok, res);
+    mk_str(ctx, "pcm", s_cached_pcm, res);
+    mk_str(ctx, "mac", s_cached_mac, res);
     return res;
 }
 

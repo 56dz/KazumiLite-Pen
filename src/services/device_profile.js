@@ -253,26 +253,99 @@ export function playVideoRectsFor(videoWidth, videoHeight, profile, box) {
 }
 
 let cached = null;
+let cachedOv = null;
+let cachedHw = null;
 let loading = null;
 
-export function ensureProfile() {
+async function readNativeHardwareInfo() {
+  try {
+    const m = await import('player2');
+    const mod = m && m.default ? m.default : m;
+    if (mod && typeof mod.info === 'function') {
+      const r = mod.info();
+      if (r && typeof r === 'object') {
+        return {
+          hardwareModel: String(r.hardwareModel || ''),
+          boardModel: String(r.boardModel || ''),
+          osBuild: String(r.osBuild || '')
+        };
+      }
+    }
+  } catch (e) {}
+  return { hardwareModel: '', boardModel: '', osBuild: '' };
+}
+
+function hasHwInfo(hw) {
+  return Boolean(hw && (hw.hardwareModel || hw.boardModel));
+}
+
+export function refreshProfileWithHardware(hw) {
+  if (!hasHwInfo(hw)) return currentProfile();
+  cachedHw = {
+    hardwareModel: String(hw.hardwareModel || ''),
+    boardModel: String(hw.boardModel || ''),
+    osBuild: String(hw.osBuild || '')
+  };
+  const next = buildProfile({
+    env: readFalconEnv(),
+    override: cachedOv || {},
+    hardwareModel: cachedHw.hardwareModel,
+    boardModel: cachedHw.boardModel
+  });
+  if (!cached || cached.name !== next.name || (cached.source === 'default' && next.source !== 'default')) {
+    cached = next;
+    logWarn('[device] profile=' + cached.name + '(' + cached.label + ') viewport=' + cached.cfg.width + 'x' + cached.cfg.height + ' src=' + cached.source + ' hw=' + (cachedHw.hardwareModel || cachedHw.boardModel || ''));
+  }
+  return cached;
+}
+
+export function ensureProfile(opts) {
+  const o = opts || {};
+  if (o.hw && hasHwInfo(o.hw)) {
+    if (cached) {
+      return Promise.resolve(refreshProfileWithHardware(o.hw));
+    }
+    cachedHw = {
+      hardwareModel: String(o.hw.hardwareModel || ''),
+      boardModel: String(o.hw.boardModel || ''),
+      osBuild: String(o.hw.osBuild || '')
+    };
+  }
   if (!loading) {
-    loading = getString(PROFILE_KEY, '')
-      .then((raw) => {
+    loading = Promise.all([
+      getString(PROFILE_KEY, '').catch(() => ''),
+      hasHwInfo(cachedHw) ? Promise.resolve(cachedHw) : readNativeHardwareInfo()
+    ])
+      .then(([raw, hw]) => {
         let ov = {};
         if (raw) {
           try { ov = JSON.parse(raw) || {}; } catch (e) { ov = {}; }
         }
-        cached = buildProfile({ env: readFalconEnv(), override: ov });
-        logWarn('[device] profile=' + cached.name + '(' + cached.label + ') viewport=' + cached.cfg.width + 'x' + cached.cfg.height + ' src=' + cached.source);
+        cachedOv = ov;
+        if (hasHwInfo(hw)) cachedHw = hw;
+        const useHw = cachedHw || hw || {};
+        cached = buildProfile({
+          env: readFalconEnv(),
+          override: ov,
+          hardwareModel: useHw.hardwareModel || '',
+          boardModel: useHw.boardModel || ''
+        });
+        logWarn('[device] profile=' + cached.name + '(' + cached.label + ') viewport=' + cached.cfg.width + 'x' + cached.cfg.height + ' src=' + cached.source + (useHw.hardwareModel || useHw.boardModel ? (' hw=' + (useHw.hardwareModel || useHw.boardModel)) : ''));
         return cached;
       })
       .catch(() => {
-        cached = buildProfile({});
+        cached = buildProfile({
+          env: readFalconEnv(),
+          hardwareModel: cachedHw ? cachedHw.hardwareModel : '',
+          boardModel: cachedHw ? cachedHw.boardModel : ''
+        });
         return cached;
       });
   }
-  return loading;
+  return loading.then((prof) => {
+    if (o.hw && hasHwInfo(o.hw)) return refreshProfileWithHardware(o.hw);
+    return prof;
+  });
 }
 
 export function currentProfile() {
