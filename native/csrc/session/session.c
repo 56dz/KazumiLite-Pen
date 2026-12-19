@@ -2074,6 +2074,41 @@ static void video_post_rate_desc(char *out, size_t cap) {
              method, tw, th, PB2_PANEL_RATE);
 }
 
+static void attach_audio_fakesink(GstPad *pad, const char *why) {
+    GstElement *drain;
+    GstPad *dsink;
+    int drc;
+    if (!pad || !g_w.pipe) return;
+    drain = parse_bin("queue max-size-buffers=8 max-size-bytes=0 max-size-time=0 ! fakesink sync=false async=false");
+    if (!drain) {
+        drain = parse_bin("fakesink sync=false async=false");
+    }
+    if (!drain) {
+        pb2_logf("pad-added: fakesink drain build failed (%s)", why ? why : "");
+        return;
+    }
+    if (!gst_bin_add((GstBin *)g_w.pipe, drain)) {
+        gst_object_unref(drain);
+        return;
+    }
+    dsink = gst_element_get_static_pad(drain, "sink");
+    if (!dsink) {
+        gst_bin_remove((GstBin *)g_w.pipe, drain);
+        gst_object_unref(drain);
+        return;
+    }
+    drc = gst_pad_link(pad, dsink);
+    gst_object_unref(dsink);
+    if (drc != 0) {
+        pb2_logf("pad-added: fakesink drain link rc=%d (%s)", drc, why ? why : "");
+        gst_bin_remove((GstBin *)g_w.pipe, drain);
+        gst_object_unref(drain);
+        return;
+    }
+    gst_element_sync_state_with_parent(drain);
+    pb2_logf("pad-added: fakesink drain attached (%s)", why ? why : "");
+}
+
 static void on_pad_added_locked(GstElement *el, GstPad *pad, void *data) {
     char capsbuf[128];
     const char *cn;
@@ -2365,16 +2400,18 @@ static void on_pad_added_locked(GstElement *el, GstPad *pad, void *data) {
          */
     } else if (strncmp(cn, "audio/", 6) == 0) {
         if (!g_w.req || !g_w.req->audio) {
-            pb2_logf("pad-added: audio disabled by request, skip");
+            pb2_logf("pad-added: audio disabled by request -> attach fakesink drain");
+            attach_audio_fakesink(pad, "audio-disabled");
             return;
         }
         if (g_w.abranch) {
-            pb2_logf("pad-added: audio branch exists, ignore extra pad");
+            pb2_logf("pad-added: audio branch exists -> attach fakesink drain on extra pad");
+            attach_audio_fakesink(pad, "extra-audio");
             return;
         }
         /*
-         * AAC 判定：audio/mpeg 且 mpegversion=4。
-         * 也接受 caps 里带 "aac" 字样（某些 demuxer 会给 audio/x-h264 之外的别名）。
+         * AAC 判定：audio/mpeg 且 mpegversion=2（MPEG-2 ADTS，tsdemux 常见）或 mpegversion=4。
+         * 也接受 caps 里带 "aac" 字样（某些 demuxer 会给别名）。
          * mpegversion=1 是 MP3，走 decodebin 通用链路。
          */
         /*
@@ -2416,7 +2453,7 @@ static void on_pad_added_locked(GstElement *el, GstPad *pad, void *data) {
                          "alsasink name=asink buffer-time=30000 latency-time=10000%s",
                          devarg);
             }
-        if ((strncmp(cn, "audio/mpeg", 10) == 0 && mpegversion == 4) ||
+        if ((strncmp(cn, "audio/mpeg", 10) == 0 && (mpegversion == 2 || mpegversion == 4)) ||
             strstr(cn, "aac") || strstr(cn, "AAC")) {
             snprintf(desc, sizeof(desc),
                      "queue max-size-buffers=200 max-size-bytes=0 max-size-time=0 ! "
@@ -2439,7 +2476,8 @@ static void on_pad_added_locked(GstElement *el, GstPad *pad, void *data) {
         } /* end devarg scope */
         bin = parse_bin(desc);
         if (!bin) {
-            pb2_logf("pad-added: audio branch build failed, continue video-only");
+            pb2_logf("pad-added: audio branch build failed -> attach fakesink drain, continue video-only");
+            attach_audio_fakesink(pad, "audio-build-failed");
             return;
         }
         /* 【P0-4】同视频分支：不在这里置 abranch，成功 link 之后才置 */
@@ -2509,6 +2547,9 @@ static void on_pad_added_locked(GstElement *el, GstPad *pad, void *data) {
         gst_object_unref(sink);
         gst_bin_remove((GstBin *)g_w.pipe, bin);
         gst_object_unref(bin);
+        if (strncmp(cn, "audio/", 6) == 0) {
+            attach_audio_fakesink(pad, "audio-link-failed");
+        }
         return;
     }
 

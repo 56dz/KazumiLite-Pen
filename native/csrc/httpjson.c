@@ -1518,7 +1518,28 @@ static int run_ffmpeg_remux(const char *src_path, const char *dst_path, int mode
         snprintf(err_buf, err_cap, "%s", tail);
     }
     while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) return -1;
+        if (errno == EINTR) continue;
+        if (errno == ECHILD) {
+            /* 宿主 miniapp 设置了 SIGCHLD=SIG_IGN，子进程退出即被内核自动回收。
+             * 绝不修改全局 SIGCHLD，改用输出文件完整性 + ftyp 魔数 + 零 stderr 校验。 */
+            struct stat src_st;
+            struct stat dst_st;
+            unsigned char hdr[12];
+            FILE *check_fp;
+            size_t got;
+            if (tail_len != 0) return -1;
+            if (stat(dst_path, &dst_st) != 0 || dst_st.st_size <= 0) return -1;
+            if (stat(src_path, &src_st) == 0 && src_st.st_size > 1024 * 1024) {
+                if (dst_st.st_size < src_st.st_size / 2) return -1;
+            }
+            check_fp = fopen(dst_path, "rb");
+            if (!check_fp) return -1;
+            got = fread(hdr, 1, sizeof(hdr), check_fp);
+            fclose(check_fp);
+            if (got < 8 || memcmp(hdr + 4, "ftyp", 4) != 0) return -1;
+            return 0;
+        }
+        return -1;
     }
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
 }
