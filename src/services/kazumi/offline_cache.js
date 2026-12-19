@@ -1,4 +1,4 @@
-// 剧集视频离线缓存管理（支持 MP4 直链流式下载 & HLS M3U8 分片合并单文件 .ts + 本地 file:// 秒播）
+// 剧集视频离线缓存管理（支持 MP4 直链流式下载 & HLS M3U8 分片合并并封装为内置播放器最适用的 .mp4）
 import { KEYS, getJson, setJson } from '../storage.js';
 import { httpGet, loadHttpJson, headersToLines } from '../net.js';
 import { resolveUrl, selectBestM3u8Variant, resolveEpisodeStream } from './rules.js';
@@ -96,6 +96,19 @@ export function findCachedEpisode(list, anime, epIdx, epName) {
   return null;
 }
 
+export function listCachedEpisodesForAnime(list, anime) {
+  if (!Array.isArray(list) || !list.length || !anime) return [];
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const it = list[i];
+    if (!it || it.status !== 'done' || !it.localPath) continue;
+    if (!isSameAnime(it, anime)) continue;
+    out.push(it);
+  }
+  out.sort((a, b) => (Number(a.epIdx) || 0) - (Number(b.epIdx) || 0));
+  return out;
+}
+
 export function parseM3u8Segments(m3u8Text, baseUrl) {
   const lines = String(m3u8Text || '').split(/\r?\n/);
   const segments = [];
@@ -162,7 +175,7 @@ export async function resolveDownloadPlan(streamUrl, headers) {
     ok: true,
     mode: 'segments',
     segments: parsed.segments,
-    ext: '.ts',
+    ext: '.mp4',
     headers: hdrs
   };
 }

@@ -87,6 +87,14 @@ static long long g_kf_k = -1;
 #define MAP_BOTH 0  /* -map 0:v? -map 0:a?（单源，两路都在一个容器里） */
 #define MAP_VIDEO 1 /* -map 0:v?（旧双 FIFO 的视频那条，已不再使用） */
 #define MAP_AUDIO 2 /* -map 0:a?（旧双 FIFO 的音频那条，已不再使用） */
+
+static int g_src_rate_x100 = 100;
+
+void pb2_src_set_rate(int rate_x100) {
+    if (rate_x100 < 50) rate_x100 = 50;
+    if (rate_x100 > 200) rate_x100 = 200;
+    g_src_rate_x100 = rate_x100;
+}
 /*
  * 【A/V 同步修复（方案 A）】双输入单输出：
  *   ffmpeg -ss T -i <videoUrl> -ss T -i <audioUrl>
@@ -120,22 +128,6 @@ static int s_http_diag_stderr = 1;
 
 static int is_http(const char *s) {
     return s && (strncmp(s, "http://", 7) == 0 || strncmp(s, "https://", 8) == 0);
-}
-
-static int is_hls_url(const char *s) {
-    const char *p;
-    if (!s) return 0;
-    for (p = s; *p; p++) {
-        if ((p[0] == '.' ) &&
-            (p[1] == 'm' || p[1] == 'M') &&
-            (p[2] == '3') &&
-            (p[3] == 'u' || p[3] == 'U') &&
-            (p[4] == '8') &&
-            (p[5] == '\0' || p[5] == '?' || p[5] == '#')) {
-            return 1;
-        }
-    }
-    return 0;
 }
 
 static void ensure_dir(void) {
@@ -393,10 +385,18 @@ static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input
     /* 【诊断】ffmpeg stderr 落盘（默认 /dev/null 看不到死因）：
      * 秒退/断流时 cat 这个文件就知道是 403/超时/Range 不支持。 */
     char errfile[PB2_SRC_FIFO_MAX + 32];
+    char scalebuf[24];
+    char atempobuf[24];
+    int use_rate = (g_src_rate_x100 > 0 && g_src_rate_x100 != 100 && durationMs >= 0);
 
     /* argv 上限：双输入各有 -ss/-input 两组，再加固定项，64 足够 */
     char *argv[64];
     int i = 0;
+
+    if (use_rate) {
+        snprintf(scalebuf, sizeof(scalebuf), "%.4f", 100.0 / (double)g_src_rate_x100);
+        snprintf(atempobuf, sizeof(atempobuf), "atempo=%.2f", (double)g_src_rate_x100 / 100.0);
+    }
 
     snprintf(ss, sizeof(ss), "%lld.%03lld", baseMs / 1000, baseMs % 1000);
     if (baseMs < 0) snprintf(ss, sizeof(ss), "0");
@@ -438,9 +438,7 @@ static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input
      * （注意：音频路 0 基正常？不——音频路同样带 -copyts，原始 pts 同量级，
      * 同样受此影响。统一按 durationMs+5s 修。）
      */
-    int is_hls = is_hls_url(input);
-
-    if (map_mode == MAP_DUAL_IN && durationMs > 0 && baseMs < durationMs) {
+    if (durationMs > 0 && baseMs < durationMs) {
         long long remain = durationMs + 5000; /* 原始时间轴截断点 + 5s 余量 */
         snprintf(tlimit, sizeof(tlimit), "%lld.%03lld", remain / 1000, remain % 1000);
         have_t = 1;
@@ -459,10 +457,7 @@ static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input
     argv[i++] = (char *)PB2_FFMPEG;
     argv[i++] = (char *)"-hide_banner";
     argv[i++] = (char *)"-loglevel";
-    argv[i++] = (char *)(durationMs <= 0 ? "info" : "error");
-    if (durationMs <= 0) {
-        argv[i++] = (char *)"-nostats";
-    }
+    argv[i++] = (char *)"error";
     argv[i++] = (char *)"-nostdin";
     if (use_ua) {
         argv[i++] = (char *)"-user_agent";
@@ -472,21 +467,25 @@ static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input
         argv[i++] = (char *)"-headers";
         argv[i++] = hdrbuf;
     }
-    if (is_hls) {
-        argv[i++] = (char *)"-probesize";
-        argv[i++] = (char *)"262144";
-        argv[i++] = (char *)"-analyzeduration";
-        argv[i++] = (char *)"500000";
-        if (baseMs > 0) {
-            argv[i++] = (char *)"-noaccurate_seek";
-        }
-    }
-    if (baseMs > 0) {
-        argv[i++] = (char *)"-ss";
-        argv[i++] = ss;
-    }
-    if (!is_hls) {
-        add_reconnect_args(argv, &i);
+    argv[i++] = (char *)"-ss";
+    argv[i++] = ss;
+    /*
+     * 【音频/视频中途断流】B 站的点播音视频来自**两台不同的 CDN 主机**
+     * （实测 2026-11-04：视频 upos-sz-mirrorbd.bilivideo.com、音频
+     * upos-sz-estgcos.bilivideo.com），任意一路的 TCP 连接在中途没了后续
+     * 数据，ffmpeg 默认**不报错也不重连** —— 现场日志里 err-*.fifo 是 0 字节，
+     * 而 gst 侧的 abytes 冻结 45 秒、画面照常，用户听到「播到一半声音没了」。
+     *
+     * 这些都是 per-input 的 HTTP 选项，两路都必须写一遍（同 -ss/-headers）。
+     *   -reconnect          断开后自动重连
+     *   -reconnect_streamed 作用于不可 seek 的流（m4s 就是流式）
+     *   -reconnect_delay_max 退避上限；给 5s，太大会让用户干等
+     *   -reconnect_at_eof 0 点播源正常结束时**不能**重连，否则会从头重播
+     */
+    add_reconnect_args(argv, &i);
+    if (use_rate) {
+        argv[i++] = (char *)"-itsscale";
+        argv[i++] = scalebuf;
     }
     argv[i++] = (char *)"-i";
     argv[i++] = (char *)input;
@@ -554,29 +553,43 @@ static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input
         argv[i++] = (char *)"0:a?";
     }
 
-    if (is_hls) {
+    if (use_rate) {
         argv[i++] = (char *)"-c:v";
         argv[i++] = (char *)"copy";
+        argv[i++] = (char *)"-af";
+        argv[i++] = atempobuf;
         argv[i++] = (char *)"-c:a";
         argv[i++] = (char *)"aac";
-        argv[i++] = (char *)"-b:a";
-        argv[i++] = (char *)"128k";
     } else {
         argv[i++] = (char *)"-c";
         argv[i++] = (char *)"copy";
+        if (map_mode == MAP_BOTH && input &&
+            (strstr(input, ".m3u8") || strstr(input, ".M3U8") ||
+             strstr(input, ".ts") || strstr(input, ".TS"))) {
+            argv[i++] = (char *)"-bsf:a";
+            argv[i++] = (char *)"aac_adtstoasc";
+        }
     }
-    if (map_mode == MAP_DUAL_IN) {
+    if (durationMs < 0) {
+        argv[i++] = (char *)"-fflags";
+        argv[i++] = (char *)"+genpts";
+        argv[i++] = (char *)"-avoid_negative_ts";
+        argv[i++] = (char *)"make_zero";
+        argv[i++] = (char *)"-f";
+        argv[i++] = (char *)"mpegts";
+        argv[i++] = (char *)"-";
+    } else {
         argv[i++] = (char *)"-copyts";
+        argv[i++] = (char *)"-fflags";
+        argv[i++] = (char *)"+genpts";
+        if (have_t) {
+            argv[i++] = (char *)"-t";
+            argv[i++] = tlimit;
+        }
+        argv[i++] = (char *)"-f";
+        argv[i++] = (char *)"matroska";
+        argv[i++] = (char *)"-";
     }
-    argv[i++] = (char *)"-fflags";
-    argv[i++] = (char *)"+genpts";
-    if (have_t) {
-        argv[i++] = (char *)"-t";
-        argv[i++] = tlimit;
-    }
-    argv[i++] = (char *)"-f";
-    argv[i++] = (char *)"matroska";
-    argv[i++] = (char *)"-";
     argv[i] = NULL;
 
     /* 【P1-4】每次 spawn 都把完整 argv 打一遍（元素一行，长值截中间） */
@@ -654,37 +667,6 @@ static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input
              (map_mode == MAP_DUAL_IN && input2) ? " in2=" : "",
              (map_mode == MAP_DUAL_IN && input2) ? input2 : "");
     return pid;
-}
-
-long long pb2_src_probe_duration_ms(const pb2_src_t *s) {
-    char errfile[PB2_SRC_FIFO_MAX + 32];
-    char buf[4096];
-    const char *base;
-    const char *p;
-    FILE *fp;
-    size_t n;
-    int hh = 0, mm = 0, ss = 0, cc = 0;
-
-    if (!s || !s->is_http || !s->fifo[0]) return 0;
-    base = strrchr(s->fifo, '/');
-    snprintf(errfile, sizeof(errfile), "%s/err-%s", PB2_SRC_DIR, base ? base + 1 : s->fifo);
-    fp = fopen(errfile, "r");
-    if (!fp) return 0;
-    n = fread(buf, 1, sizeof(buf) - 1, fp);
-    fclose(fp);
-    if (n == 0) return 0;
-    buf[n] = '\0';
-    p = strstr(buf, "Duration: ");
-    if (!p) return 0;
-    p += 10;
-    if (strncmp(p, "N/A", 3) == 0) return 0;
-    if (sscanf(p, "%d:%d:%d.%d", &hh, &mm, &ss, &cc) >= 3) {
-        long long ms = ((long long)hh * 3600LL + (long long)mm * 60LL + (long long)ss) * 1000LL;
-        if (cc > 0 && cc < 100) ms += (long long)cc * 10LL;
-        else if (cc >= 100 && cc < 1000) ms += (long long)cc;
-        return ms > 0 ? ms : 0;
-    }
-    return 0;
 }
 
 int pb2_src_open(pb2_src_t *s, const char *input, const char *input2, const char *ua,
@@ -773,7 +755,8 @@ int pb2_src_open(pb2_src_t *s, const char *input, const char *input2, const char
     snprintf(s->location, sizeof(s->location), "%s", s->fifo);
     s->is_http = 1;
     s->active = 1;
-    pb2_logf("src: single fifo %s base=%lldms", s->fifo, s->baseMs);
+    s->rate_x100 = g_src_rate_x100;
+    pb2_logf("src: single fifo %s base=%lldms rate=%d", s->fifo, s->baseMs, s->rate_x100);
     return 0;
 }
 

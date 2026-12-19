@@ -1,17 +1,18 @@
 <template>
   <div class="kz-page" :style="st(L.page, theme.s.page)">
-    <!-- 隐藏音频桥：拉起系统播放器前同步蓝牙 A2DP / 扬声器路由（参照 BiliNext） -->
+    <!-- 隐藏 <video> 仅用于在拉起系统播放器前预设 libfalcon 全局音频设备（蓝牙 A2DP / 扬声器） -->
     <video ref="sysAudioBridge" class="sys-audio-bridge"></video>
-
     <!-- 0. 首次使用 / 手动检测可用流 整屏磨砂弹窗（v-if 切换，零 position:fixed/absolute） -->
     <div v-if="showProbeModal" class="kz-modal-mask" :style="st(L.page, theme.s.page)">
       <div class="kz-modal-card" :style="theme.s.modalCard">
         <text class="kz-modal-title" :style="theme.s.text">{{ probeModalTitle }}</text>
         <text class="kz-modal-sub" :style="theme.s.textDim">{{ probeModalProgress }}</text>
         <scroller class="kz-modal-list" scroll-direction="vertical" show-scrollbar="false">
-          <div class="kz-modal-row" v-for="r in probeModalItems" :key="'pm-' + r.name">
-            <text class="kz-modal-name" :style="theme.s.text">{{ r.name }}</text>
-            <text class="kz-modal-stat" :style="r.enabled !== false ? theme.s.accentText : theme.s.textDim">{{ r.probeReason || (r.enabled !== false ? '可用' : '不可用') }}</text>
+          <div class="kz-modal-grid">
+            <div class="kz-modal-cell" v-for="r in probeModalItems" :key="'pm-' + r.name">
+              <text class="kz-modal-name" :style="theme.s.text">{{ r.name }}</text>
+              <text class="kz-modal-stat" :style="r.enabled !== false ? theme.s.accentText : theme.s.textDim">{{ r.probeReason || (r.enabled !== false ? '可用' : '不可用') }}</text>
+            </div>
           </div>
         </scroller>
         <div class="kz-modal-actions">
@@ -101,7 +102,7 @@
               @click="onOpenDetail(item)"
             >
               <div class="kz-thumb-wrap" :style="L.thumb">
-                <image class="kz-thumb" :style="L.thumb" :src="item.cover" resize="cover"></image>
+                <image class="kz-thumb" :style="L.thumb" :src="coverSrc(item.cover) || logoIcon" resize="cover"></image>
               </div>
               <div class="kz-card-info" :style="L.vinfo">
                 <div class="kz-card-title-box">
@@ -168,7 +169,7 @@
                 @click="onOpenRuleHit(hit)"
               >
                 <div class="kz-thumb-wrap" :style="L.thumb">
-                  <image class="kz-thumb" :style="L.thumb" :src="hit.cover || logoIcon" resize="cover"></image>
+                  <image class="kz-thumb" :style="L.thumb" :src="coverSrc(hit.cover) || logoIcon" resize="cover"></image>
                 </div>
                 <div class="kz-card-info" :style="L.vinfo">
                   <div class="kz-card-title-box">
@@ -191,7 +192,7 @@
                 @click="onOpenDetail(item)"
               >
                 <div class="kz-thumb-wrap" :style="L.thumb">
-                  <image class="kz-thumb" :style="L.thumb" :src="item.cover" resize="cover"></image>
+                  <image class="kz-thumb" :style="L.thumb" :src="coverSrc(item.cover) || logoIcon" resize="cover"></image>
                 </div>
                 <div class="kz-card-info" :style="L.vinfo">
                   <div class="kz-card-title-box">
@@ -241,7 +242,7 @@
                 @click="onOpenDetail(item)"
               >
                 <div class="kz-thumb-wrap" :style="L.thumb">
-                  <image class="kz-thumb" :style="L.thumb" :src="item.cover" resize="cover"></image>
+                  <image class="kz-thumb" :style="L.thumb" :src="coverSrc(item.cover) || logoIcon" resize="cover"></image>
                 </div>
                 <div class="kz-card-info" :style="L.vinfo">
                   <div class="kz-card-title-box">
@@ -257,40 +258,51 @@
             <div v-if="libSub === 'history' && !historyList.length" class="kz-state-row" :style="L.wide">
               <text class="kz-state-t" :style="theme.s.textDim">暂无观看历史</text>
             </div>
-            <div v-if="libSub === 'history' && historyList.length" class="kz-list-wrap">
+            <div v-if="libSub === 'history' && historyList.length" class="kz-grid" :style="L.grid">
               <div
-                class="kz-row-card"
+                class="kz-card"
                 v-for="h in historyList"
                 :key="h.key"
-                :style="st(L.wide, theme.s.card)"
+                :style="st(L.card, theme.s.card)"
                 @click="onResumeHistory(h)"
               >
-                <div class="kz-row-main">
-                  <text class="kz-row-title" :style="theme.s.text">{{ h.nameCn || h.name }}</text>
-                  <text class="kz-row-sub" :style="theme.s.textDim">{{ h.ruleName }} · {{ h.epName }} · {{ h.posText }}</text>
+                <div class="kz-thumb-wrap" :style="L.thumb">
+                  <image class="kz-thumb" :style="L.thumb" :src="h.resolvedCover" resize="cover"></image>
                 </div>
-                <div class="kz-row-val" :style="theme.s.btnTonal">
-                  <text class="kz-row-val-t" :style="theme.s.btnTonalText">播放</text>
+                <div class="kz-card-info" :style="L.vinfo">
+                  <div class="kz-card-title-box">
+                    <text class="kz-card-title" :style="theme.s.text">{{ h.nameCn || h.name }}</text>
+                  </div>
+                  <div class="kz-card-meta-row">
+                    <text class="kz-card-meta" :style="theme.s.accentText">{{ h.epName || h.ruleName || '继续观看' }}</text>
+                    <text class="kz-card-score" :style="theme.s.textDim">{{ h.timeAgoText }}</text>
+                  </div>
                 </div>
               </div>
             </div>
             <div v-if="libSub === 'cache' && !videoCacheList.length" class="kz-state-row" :style="L.wide">
               <text class="kz-state-t" :style="theme.s.textDim">暂无离线缓存视频，在番剧详情页切换「缓存剧集」即可下载</text>
             </div>
-            <div v-if="libSub === 'cache' && videoCacheList.length" class="kz-list-wrap">
+            <div v-if="libSub === 'cache' && videoCacheViewList.length" class="kz-grid" :style="L.grid">
               <div
-                class="kz-row-card"
-                v-for="vc in videoCacheList"
+                class="kz-card"
+                v-for="vc in videoCacheViewList"
                 :key="vc.cacheId"
-                :style="st(L.wide, theme.s.card)"
-                @click="onOpenCachedVideo(vc)"
+                :style="st(L.card, theme.s.card)"
               >
-                <div class="kz-row-main">
-                  <text class="kz-row-title" :style="theme.s.text">{{ (vc.nameCn || vc.name) + ' · ' + vc.epName }}</text>
-                  <text class="kz-row-sub" :style="vc.status === 'done' ? theme.s.accentText : theme.s.textDim">{{ videoCacheItemSub(vc) }}</text>
+                <div class="kz-thumb-wrap" :style="L.thumb" @click="onOpenCachedVideo(vc)">
+                  <image class="kz-thumb" :style="L.thumb" :src="vc.resolvedCover" resize="cover"></image>
                 </div>
-                <div class="kz-row-val" :style="theme.s.btnMuted" @click.stop="onDeleteVideoCache(vc.cacheId)">
-                  <text class="kz-row-val-t" :style="theme.s.textDim">{{ vc.status === 'downloading' ? '取消' : '删除' }}</text>
+                <div class="kz-card-info" :style="L.vinfo">
+                  <div class="kz-card-title-box" @click="onOpenCachedVideo(vc)">
+                    <text class="kz-card-title" :style="theme.s.text">{{ (vc.nameCn || vc.name) + ' · ' + vc.epName }}</text>
+                  </div>
+                  <div class="kz-card-cache-row">
+                    <text class="kz-card-meta" :style="vc.status === 'done' ? theme.s.accentText : theme.s.textDim" @click="onOpenCachedVideo(vc)">{{ vc.shortMeta }}</text>
+                    <div class="kz-card-del-btn" :style="theme.s.btnMuted" @click="onDeleteVideoCache(vc.cacheId)">
+                      <text class="kz-card-del-t" :style="theme.s.text">{{ vc.status === 'downloading' ? '取消' : '删除' }}</text>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -320,95 +332,113 @@
           </div>
 
           <scroller class="kz-scroll" :style="L.browseBody" scroll-direction="vertical" show-scrollbar="false">
-            <div v-if="mineSub === 'settings'" class="kz-list-wrap">
-              <div class="kz-row-card" :style="st(L.wide, theme.s.card)" @click="onCycleThemeColor">
-                <div class="kz-row-main">
-                  <text class="kz-row-title" :style="theme.s.text">主题配色</text>
-                  <text class="kz-row-sub" :style="theme.s.textDim">磨砂玻璃高亮主色（7 色柔光）</text>
+            <div v-if="mineSub === 'settings'" class="kz-table-grid" :style="L.grid">
+              <div class="kz-table-cell" :style="st(L.tableCard, theme.s.card)" @click="onCycleThemeColor">
+                <div class="kz-table-cell-top">
+                  <text class="kz-table-title" :style="theme.s.text">主题配色</text>
+                  <text class="kz-table-sub" :style="theme.s.textDim">磨砂玻璃高亮主色（7 色柔光）</text>
                 </div>
-                <div class="kz-row-val" :style="theme.s.btnTonal">
-                  <text class="kz-row-val-t" :style="theme.s.btnTonalText">{{ theme.colorLabel }}</text>
-                </div>
-              </div>
-
-              <div class="kz-row-card" :style="st(L.wide, theme.s.card)" @click="onCycleThemeMode">
-                <div class="kz-row-main">
-                  <text class="kz-row-title" :style="theme.s.text">外观底色</text>
-                  <text class="kz-row-sub" :style="theme.s.textDim">OLED 纯黑 / 深空灰 / 浅雾白</text>
-                </div>
-                <div class="kz-row-val" :style="theme.s.btnMuted">
-                  <text class="kz-row-val-t" :style="theme.s.text">{{ theme.modeLabel }}</text>
+                <div class="kz-table-actions">
+                  <div class="kz-table-btn" :style="theme.s.btnTonal">
+                    <text class="kz-table-btn-t" :style="theme.s.btnTonalText">{{ theme.colorLabel }}</text>
+                  </div>
                 </div>
               </div>
 
-              <div class="kz-row-card" :style="st(L.wide, theme.s.card)" @click="onCycleFrostLevel">
-                <div class="kz-row-main">
-                  <text class="kz-row-title" :style="theme.s.text">磨砂雾度</text>
-                  <text class="kz-row-sub" :style="theme.s.textDim">轻雾 / 标准 / 深邃（参考 BiliNext 零模糊通透层）</text>
+              <div class="kz-table-cell" :style="st(L.tableCard, theme.s.card)" @click="onCycleThemeMode">
+                <div class="kz-table-cell-top">
+                  <text class="kz-table-title" :style="theme.s.text">外观底色</text>
+                  <text class="kz-table-sub" :style="theme.s.textDim">OLED 纯黑 / 深空灰 / 浅雾白</text>
                 </div>
-                <div class="kz-row-val" :style="theme.s.btnMuted">
-                  <text class="kz-row-val-t" :style="theme.s.text">{{ theme.frostLabel }}</text>
-                </div>
-              </div>
-
-              <div class="kz-row-card" :style="st(L.wide, theme.s.card)" @click="onCycleBangumiAccel">
-                <div class="kz-row-main">
-                  <text class="kz-row-title" :style="theme.s.text">Bangumi 加速通道</text>
-                  <text class="kz-row-sub" :style="theme.s.textDim">国内网络建议开启镜像加速</text>
-                </div>
-                <div class="kz-row-val" :style="theme.s.btnMuted">
-                  <text class="kz-row-val-t" :style="theme.s.text">{{ settings.bangumiAccel === 'direct' ? '直连' : '镜像加速' }}</text>
+                <div class="kz-table-actions">
+                  <div class="kz-table-btn" :style="theme.s.btnMuted">
+                    <text class="kz-table-btn-t" :style="theme.s.text">{{ theme.modeLabel }}</text>
+                  </div>
                 </div>
               </div>
 
-              <div class="kz-row-card" :style="st(L.wide, theme.s.card)">
-                <div class="kz-row-main">
-                  <text class="kz-row-title" :style="theme.s.text">播放引擎与设备适配</text>
-                  <text class="kz-row-sub" :style="theme.s.textDim">有道系统播放器（蓝牙路由同步） · 机型 {{ deviceLabel }}</text>
+              <div class="kz-table-cell" :style="st(L.tableCard, theme.s.card)" @click="onCycleFrostLevel">
+                <div class="kz-table-cell-top">
+                  <text class="kz-table-title" :style="theme.s.text">磨砂雾度</text>
+                  <text class="kz-table-sub" :style="theme.s.textDim">轻雾 / 标准 / 深邃通透层</text>
                 </div>
-                <div class="kz-row-val" :style="theme.s.btnTonal">
-                  <text class="kz-row-val-t" :style="theme.s.btnTonalText">系统播放</text>
-                </div>
-              </div>
-
-              <div class="kz-row-card" :style="st(L.wide, theme.s.card)" @click="onClearDataCache">
-                <div class="kz-row-main">
-                  <text class="kz-row-title" :style="theme.s.text">页面数据与离线缓存</text>
-                  <text class="kz-row-sub" :style="theme.s.textDim">{{ cacheSummaryText }}</text>
-                </div>
-                <div class="kz-row-val" :style="theme.s.btnMuted">
-                  <text class="kz-row-val-t" :style="theme.s.text">{{ dataCacheClearedNote || '清数据缓存' }}</text>
+                <div class="kz-table-actions">
+                  <div class="kz-table-btn" :style="theme.s.btnMuted">
+                    <text class="kz-table-btn-t" :style="theme.s.text">{{ theme.frostLabel }}</text>
+                  </div>
                 </div>
               </div>
 
-              <div class="kz-row-card" :style="st(L.wide, theme.s.card)" @click="onCheckAppUpdate">
-                <div class="kz-row-main">
-                  <text class="kz-row-title" :style="theme.s.text">检查软件更新</text>
-                  <text class="kz-row-sub" :style="theme.s.textDim">当前版本 v{{ appVersion }}</text>
+              <div class="kz-table-cell" :style="st(L.tableCard, theme.s.card)" @click="onCycleBangumiAccel">
+                <div class="kz-table-cell-top">
+                  <text class="kz-table-title" :style="theme.s.text">Bangumi 加速</text>
+                  <text class="kz-table-sub" :style="theme.s.textDim">国内网络建议开启镜像加速</text>
                 </div>
-                <div class="kz-row-val" :style="theme.s.btnTonal">
-                  <text class="kz-row-val-t" :style="theme.s.btnTonalText">{{ updStatusText || '检查' }}</text>
+                <div class="kz-table-actions">
+                  <div class="kz-table-btn" :style="theme.s.btnMuted">
+                    <text class="kz-table-btn-t" :style="theme.s.text">{{ settings.bangumiAccel === 'direct' ? '直连' : '镜像加速' }}</text>
+                  </div>
+                </div>
+              </div>
+
+              <div class="kz-table-cell" :style="st(L.tableCard, theme.s.card)">
+                <div class="kz-table-cell-top">
+                  <text class="kz-table-title" :style="theme.s.text">播放引擎</text>
+                  <text class="kz-table-sub" :style="theme.s.textDim">在线系统 / 离线内置 · {{ deviceLabel }}</text>
+                </div>
+                <div class="kz-table-actions">
+                  <div class="kz-table-btn" :style="theme.s.btnTonal">
+                    <text class="kz-table-btn-t" :style="theme.s.btnTonalText">双引擎</text>
+                  </div>
+                </div>
+              </div>
+
+              <div class="kz-table-cell" :style="st(L.tableCard, theme.s.card)" @click="onClearDataCache">
+                <div class="kz-table-cell-top">
+                  <text class="kz-table-title" :style="theme.s.text">页面数据缓存</text>
+                  <text class="kz-table-sub" :style="theme.s.textDim">{{ cacheSummaryText }}</text>
+                </div>
+                <div class="kz-table-actions">
+                  <div class="kz-table-btn" :style="theme.s.btnMuted">
+                    <text class="kz-table-btn-t" :style="theme.s.text">{{ dataCacheClearedNote || '清数据缓存' }}</text>
+                  </div>
+                </div>
+              </div>
+
+              <div class="kz-table-cell" :style="st(L.tableCard, theme.s.card)" @click="onCheckAppUpdate">
+                <div class="kz-table-cell-top">
+                  <text class="kz-table-title" :style="theme.s.text">检查软件更新</text>
+                  <text class="kz-table-sub" :style="theme.s.textDim">当前版本 v{{ appVersion }}</text>
+                </div>
+                <div class="kz-table-actions">
+                  <div class="kz-table-btn" :style="theme.s.btnTonal">
+                    <text class="kz-table-btn-t" :style="theme.s.btnTonalText">{{ updStatusText || '检查' }}</text>
+                  </div>
                 </div>
               </div>
             </div>
 
-            <div v-else-if="mineSub === 'rules'" class="kz-list-wrap">
+            <div v-else-if="mineSub === 'rules'">
               <div v-if="ruleSyncNote || ruleProbeNote" class="kz-state-row" :style="L.wide">
                 <text class="kz-state-t" :style="theme.s.accentText">{{ ruleProbeNote || ruleSyncNote }}</text>
               </div>
-              <div
-                class="kz-row-card"
-                v-for="r in rules"
-                :key="r.name"
-                :style="st(L.wide, theme.s.card)"
-                @click="onToggleRuleEnabled(r.name)"
-              >
-                <div class="kz-row-main">
-                  <text class="kz-row-title" :style="theme.s.text">{{ r.name }} (v{{ r.version }})</text>
-                  <text class="kz-row-sub" :style="theme.s.textDim">{{ (r.searchMode === 'api' ? 'API' : 'XPath') + ' · ' + (r.probeReason ? r.probeReason + ' · ' : '') + r.baseURL }}</text>
-                </div>
-                <div class="kz-row-val" :style="r.enabled !== false ? theme.s.btnTonal : theme.s.btnMuted">
-                  <text class="kz-row-val-t" :style="r.enabled !== false ? theme.s.btnTonalText : theme.s.textDim">{{ r.enabled !== false ? '已启用' : '已停用' }}</text>
+              <div class="kz-table-grid" :style="L.grid">
+                <div
+                  class="kz-table-cell"
+                  v-for="r in rules"
+                  :key="r.name"
+                  :style="st(L.tableCard, theme.s.card)"
+                  @click="onToggleRuleEnabled(r.name)"
+                >
+                  <div class="kz-table-cell-top">
+                    <text class="kz-table-title" :style="theme.s.text">{{ r.name }} (v{{ r.version }})</text>
+                    <text class="kz-table-sub" :style="theme.s.textDim">{{ (r.searchMode === 'api' ? 'API' : 'XPath') + ' · ' + (r.probeReason ? r.probeReason + ' · ' : '') + r.baseURL }}</text>
+                  </div>
+                  <div class="kz-table-actions">
+                    <div class="kz-table-btn" :style="r.enabled !== false ? theme.s.btnTonal : theme.s.btnMuted">
+                      <text class="kz-table-btn-t" :style="r.enabled !== false ? theme.s.btnTonalText : theme.s.textDim">{{ r.enabled !== false ? '已启用' : '已停用' }}</text>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -447,7 +477,7 @@
           </div>
         </div>
         <div class="kz-det-meta">
-          <image v-if="detAnime.cover" class="kz-det-cover" :src="detAnime.cover" resize="cover"></image>
+          <image v-if="detAnime.cover" class="kz-det-cover" :src="coverSrc(detAnime.cover) || logoIcon" resize="cover"></image>
           <div class="kz-det-info">
             <text class="kz-det-title" :style="theme.s.text">{{ detAnime.nameCn || detAnime.name }}</text>
             <text class="kz-det-sub" :style="theme.s.accentText">{{ detMetaLine }}</text>
@@ -503,7 +533,7 @@
               </div>
             </scroller>
             <div v-else class="kz-chip-row">
-              <text class="kz-state-t" :style="theme.s.textDim">{{ detCacheMode ? '点击剧集开始离线缓存' : '点击剧集播放（已缓存优先本地）' }}</text>
+              <text class="kz-state-t" :style="theme.s.textDim">{{ detCacheMode ? '点击剧集下载缓存，已缓存点击可删除' : '点击剧集播放（已缓存优先本地）' }}</text>
             </div>
             <div class="kz-top-act" :style="detCacheMode ? theme.s.chipOn : theme.s.btnTonal" @click="onToggleDetCacheMode">
               <text class="kz-top-act-t" :style="detCacheMode ? theme.s.chipTextOn : theme.s.btnTonalText">{{ detCacheMode ? '缓存中(切回播放)' : '缓存剧集' }}</text>
@@ -542,15 +572,15 @@ import {
 } from '../../services/kazumi/bangumi.js';
 import {
   loadRules, saveRules, fetchRuleShopIndex, fetchRuleJson,
-  searchByRule, mergeSearchHits, fetchChaptersByRule, resolveEpisodeStream,
+  searchByRule, mergeSearchHits, fetchChaptersByRule, resolveEpisodeStream, measureStreamSpeed,
   probeAllRulesAvailability, probeAnimeSources, sortSourcesByQuality, sortRulesByPerformance
 } from '../../services/kazumi/rules.js';
 import {
-  COLLECT_TYPES, DEFAULT_SETTINGS,
+  COLLECT_TYPES, DEFAULT_SETTINGS, CHAPTER_CACHE_TTL_MS,
   loadSettings, saveSettings, loadCollects, saveCollects, upsertCollect, findCollect,
   loadHistory, saveHistory, pushHistory, pruneHistory,
   loadAnimeStreamCache, saveAnimeStreamCache, pushAnimeStreamCache, pruneAnimeStreamCache, findAnimeStreamCache,
-  animeProgressKey, findAnimeHistory,
+  animeProgressKey, findAnimeHistory, isSameAnime,
   loadSearchHistory, saveSearchHistory, pushSearchHistory,
   formatTimeAgo
 } from '../../services/kazumi/library.js';
@@ -561,12 +591,17 @@ import {
   getDetailFromCache, setDetailInCache
 } from '../../services/kazumi/data_cache.js';
 import {
+  MAX_COVER_CACHE,
+  loadCoverCache, saveCoverCache, verifyCoverCache, pruneCoverCache,
+  clearCoverCache, resolveCoverSrc, getCoverCacheStats, downloadCoverToCache
+} from '../../services/kazumi/cover_cache.js';
+import {
   formatBytes, toFilePlayUrl,
-  loadVideoCache, saveVideoCache, findCachedEpisode, verifyVideoCacheItems,
-  removeVideoCacheItem, startEpisodeOfflineDownload
+  loadVideoCache, saveVideoCache, findCachedEpisode, listCachedEpisodesForAnime,
+  verifyVideoCacheItems, removeVideoCacheItem, startEpisodeOfflineDownload
 } from '../../services/kazumi/offline_cache.js';
 import { loadHttpJson } from '../../services/net.js';
-import { playWithSystemPlayer } from '../../services/player.js';
+import { launchBuiltinPlayer, playWithSystemPlayer } from '../../services/player.js';
 import { imeInput } from '../../services/input.js';
 import { encodeQr, rowRuns } from '../../services/qrcode.js';
 import { APP_VERSION, REPO_URL, checkUpdate, installLocalAmr } from '../../services/updater.js';
@@ -620,6 +655,7 @@ export default {
       historyRaw: [],
       animeStreamCache: [],
       dataCache: { version: 1, calendars: {}, popular: {}, details: {} },
+      coverCache: { version: 1, items: {} },
       dataCacheClearedNote: '',
       videoCacheList: [],
       mineSub: 'settings',
@@ -701,9 +737,35 @@ export default {
       });
     },
     historyList() {
-      return pruneHistory(this.historyRaw, this.collects).map((h) => Object.assign({}, h, {
-        posText: (h.epName ? (h.epName + ' · ') : '') + (h.at ? formatTimeAgo(h.at) : '最近观看')
-      }));
+      return pruneHistory(this.historyRaw, this.collects).map((h) => {
+        const rawCover = h.cover || this.findFallbackCover(h);
+        return Object.assign({}, h, {
+          cover: rawCover,
+          resolvedCover: this.coverSrc(rawCover) || this.logoIcon,
+          timeAgoText: h.at ? formatTimeAgo(h.at) : '最近观看',
+          posText: (h.epName ? (h.epName + ' · ') : '') + (h.at ? formatTimeAgo(h.at) : '最近观看')
+        });
+      });
+    },
+    videoCacheViewList() {
+      return (this.videoCacheList || []).map((vc) => {
+        const rawCover = vc.cover || this.findFallbackCover(vc);
+        let shortMeta = '';
+        if (vc.status === 'done') {
+          shortMeta = formatBytes(vc.bytesDone || vc.bytesTotal);
+        } else if (vc.status === 'downloading') {
+          if (vc.segTotal > 0) shortMeta = Math.round((vc.segDone * 100) / vc.segTotal) + '%';
+          else if (vc.bytesTotal > 0) shortMeta = Math.round((vc.bytesDone * 100) / vc.bytesTotal) + '%';
+          else shortMeta = formatBytes(vc.bytesDone);
+        } else {
+          shortMeta = '失败';
+        }
+        return Object.assign({}, vc, {
+          cover: rawCover,
+          resolvedCover: this.coverSrc(rawCover) || this.logoIcon,
+          shortMeta: shortMeta
+        });
+      });
     },
     detCollectType() {
       const hit = findCollect(this.collects, this.detAnime);
@@ -739,7 +801,8 @@ export default {
     },
     cacheSummaryText() {
       const ds = getDataCacheStats(this.dataCache);
-      return '数据 ' + ds.totalCount + ' 项 · 离线视频 ' + this.videoCacheList.length + ' 集 (' + this.videoCacheSizeText + ')';
+      const cs = getCoverCacheStats(this.coverCache);
+      return '数据 ' + ds.totalCount + ' 项 · 封面 ' + cs.count + ' 张 · 剧集 ' + (this.animeStreamCache ? this.animeStreamCache.length : 0) + ' 部 · 视频 ' + this.videoCacheList.length + ' 集';
     }
   },
   mounted() {
@@ -754,6 +817,90 @@ export default {
     if (typeof globalThis !== 'undefined') globalThis.__kazumiOnHide = null;
   },
   methods: {
+    coverSrc(url) {
+      return resolveCoverSrc(this.coverCache, url);
+    },
+    findFallbackCover(item) {
+      if (!item) return '';
+      if (item.cover) return item.cover;
+      const col = findCollect(this.collects, item);
+      if (col && col.cover) return col.cover;
+      const sid = Number(item.subjectId || item.id) || 0;
+      if (sid > 0 && this.dataCache && this.dataCache.details && this.dataCache.details[String(sid)]) {
+        const d = this.dataCache.details[String(sid)].item;
+        if (d && d.cover) return d.cover;
+      }
+      for (let i = 0; i < (this.historyRaw || []).length; i++) {
+        const h = this.historyRaw[i];
+        if (h && h.cover && isSameAnime(h, item)) return h.cover;
+      }
+      return '';
+    },
+    collectPinnedCovers() {
+      const urls = [];
+      const pushList = (arr) => {
+        if (!Array.isArray(arr)) return;
+        for (let i = 0; i < arr.length; i++) {
+          if (arr[i] && arr[i].cover) urls.push(arr[i].cover);
+        }
+      };
+      pushList(this.collects);
+      pushList(this.historyRaw);
+      pushList(this.videoCacheList);
+      return urls;
+    },
+    enqueueCoversFromList(list, maxAdd) {
+      if (!Array.isArray(list) || !list.length) return;
+      if (!this._coverQueue) this._coverQueue = [];
+      if (!this._coverQueuedSet) this._coverQueuedSet = {};
+      const limit = Math.max(1, Number(maxAdd) || 24);
+      let added = 0;
+      for (let i = 0; i < list.length && added < limit; i++) {
+        const it = list[i];
+        const u = typeof it === 'string' ? it.trim() : (it && typeof it.cover === 'string' ? it.cover.trim() : '');
+        if (!u || !/^https?:\/\//i.test(u)) continue;
+        if (this.coverCache && this.coverCache.items && this.coverCache.items[u]) continue;
+        if (this._coverQueuedSet[u]) continue;
+        this._coverQueuedSet[u] = 1;
+        this._coverQueue.push(u);
+        added += 1;
+      }
+      if (added > 0) this.pumpCoverQueue();
+    },
+    async pumpCoverQueue() {
+      if (this._coverPumping) return;
+      this._coverPumping = true;
+      let dirty = false;
+      try {
+        const mod = await loadHttpJson();
+        if (!mod || typeof mod.startDownload !== 'function') return;
+        while (this._coverQueue && this._coverQueue.length) {
+          const batch = this._coverQueue.splice(0, 2);
+          const results = await Promise.all(batch.map((u) => downloadCoverToCache(u, mod)));
+          let batchUpdated = false;
+          for (let i = 0; i < results.length; i++) {
+            const res = results[i];
+            if (res && res.ok && res.url && res.path) {
+              const nextItems = Object.assign({}, this.coverCache.items, {
+                [res.url]: { path: res.path, size: res.size, at: res.at }
+              });
+              this.coverCache = { version: 1, items: nextItems };
+              batchUpdated = true;
+              dirty = true;
+            }
+          }
+          if (batchUpdated) {
+            saveCoverCache(this.coverCache);
+          }
+        }
+        if (dirty) {
+          this.coverCache = pruneCoverCache(this.coverCache, mod, MAX_COVER_CACHE, this.collectPinnedCovers());
+          saveCoverCache(this.coverCache);
+        }
+      } finally {
+        this._coverPumping = false;
+      }
+    },
     st(a, b) {
       return Object.assign({}, a || {}, b || {});
     },
@@ -785,9 +932,16 @@ export default {
       this.animeStreamCache = pruneAnimeStreamCache(await loadAnimeStreamCache(), this.collects);
       this.dataCache = await loadDataCache();
       const mod = await loadHttpJson();
+      const rawCoverCache = await loadCoverCache();
+      const verifiedCoverCache = verifyCoverCache(rawCoverCache, mod);
+      this.coverCache = verifiedCoverCache;
+      if (Object.keys(verifiedCoverCache.items).length !== Object.keys(rawCoverCache.items).length) {
+        saveCoverCache(this.coverCache);
+      }
       const rawVc = await loadVideoCache();
       this.videoCacheList = verifyVideoCacheItems(rawVc, mod);
       if (this.videoCacheList.length !== rawVc.length) saveVideoCache(this.videoCacheList);
+      this.enqueueCoversFromList(this.collectPinnedCovers(), 30);
       this.searchHistory = await loadSearchHistory();
       this.rules = sortRulesByPerformance(await loadRules());
       const qr = encodeQr(REPO_URL);
@@ -801,6 +955,7 @@ export default {
     },
     onPickWeekday(dayId) {
       this.calDay = dayId;
+      this.enqueueCoversFromList(this.calDays[dayId - 1] || [], 20);
     },
     onCycleSeason() {
       this.seasonOffset = this.seasonOffset <= -3 ? 0 : this.seasonOffset - 1;
@@ -816,6 +971,7 @@ export default {
       if (cached && cached.days && cached.days.some((d) => d && d.length)) {
         this.calDays = cached.days;
         this.calError = '';
+        this.enqueueCoversFromList(cached.days[this.calDay - 1] || [], 20);
         if (!forceRefresh && !cached.expired) {
           this.calLoading = false;
           return;
@@ -833,6 +989,7 @@ export default {
         this.calDays = r.days;
         this.dataCache = setCalendarInCache(this.dataCache, season.start, r.days);
         saveDataCache(this.dataCache);
+        this.enqueueCoversFromList(r.days[this.calDay - 1] || [], 24);
       } else if (!cached) {
         this.calError = r.message || '时间表加载失败';
       }
@@ -872,6 +1029,7 @@ export default {
         this.popItems = reset ? r.items : this.popItems.concat(r.items);
         this.popOffset = this.popItems.length;
         this.popHasMore = !r.noMore;
+        this.enqueueCoversFromList(r.items, 24);
         if (reset) {
           this.dataCache = setPopularInCache(this.dataCache, this.popTag, this.popItems, r.noMore);
           saveDataCache(this.dataCache);
@@ -910,7 +1068,10 @@ export default {
       if (this.searchMode === 'bgm') {
         const r = await searchBangumi(kw, { bangumiAccel: this.settings.bangumiAccel, imageAccel: this.settings.imageAccel });
         this.searchLoading = false;
-        if (r.ok) this.searchBgmHits = r.items;
+        if (r.ok) {
+          this.searchBgmHits = r.items;
+          this.enqueueCoversFromList(r.items, 20);
+        }
         else this.searchError = r.message || 'Bangumi 搜索失败';
         return;
       }
@@ -933,6 +1094,7 @@ export default {
         }
       }));
       this.searchRuleHits = mergeSearchHits(rawHits, enabled, kw);
+      this.enqueueCoversFromList(this.searchRuleHits, 20);
       this.searchLoading = false;
     },
     onSwitchLibSub(sub) {
@@ -1094,7 +1256,8 @@ export default {
           rule: rule,
           src: cs.src,
           title: cs.title || '',
-          roads: null,
+          roads: (Array.isArray(cs.roads) && cs.roads.length) ? cs.roads : null,
+          chaptersAt: cs.chaptersAt || 0,
           available: !!cs.available,
           speedKBps: cs.speedKBps || 0,
           latencyMs: cs.latencyMs || 0,
@@ -1105,7 +1268,7 @@ export default {
           probeReason: cs.probeReason || ''
         });
       }
-      if (!hydrated.length) return null;
+      if (!hydrated.length || !hydrated.some((s) => s.available)) return null;
       const sorted = sortSourcesByQuality(hydrated);
       // 刷新 LRU 时间戳并按「追番全部 + 最近 10 部」策略回写
       this.animeStreamCache = pushAnimeStreamCache(this.animeStreamCache, Object.assign({}, rec, { at: Date.now() }), this.collects);
@@ -1127,7 +1290,9 @@ export default {
         qualityScore: s.qualityScore || 0,
         bestRoadIdx: s.bestRoadIdx || 0,
         probeStatus: s.probeStatus || (s.available ? 'ok' : 'fail'),
-        probeReason: s.probeReason || ''
+        probeReason: s.probeReason || '',
+        chaptersAt: (Array.isArray(s.roads) && s.roads.length) ? (s.chaptersAt || Date.now()) : (s.chaptersAt || 0),
+        roads: Array.isArray(s.roads) ? s.roads : []
       }));
       this.animeStreamCache = pushAnimeStreamCache(this.animeStreamCache, {
         animeKey: aKey,
@@ -1154,7 +1319,7 @@ export default {
 
       const probedMap = {};
       const res = await probeAnimeSources(candidates, {
-        concurrency: 3,
+        concurrency: 2,
         isCancelled: () => this._detGen !== gen,
         onProgress: (done, total, item) => {
           if (this._detGen !== gen || !item) return;
@@ -1177,7 +1342,9 @@ export default {
       if (!res || res.cancelled || !Array.isArray(res.sources) || !res.sources.length) return;
 
       this.detSources = res.sources;
-      this.saveDetailStreamCache(this.detAnime, res.sources);
+      if (res.availableCount > 0) {
+        this.saveDetailStreamCache(this.detAnime, res.sources);
+      }
 
       if (res.availableCount > 0) {
         this.detPlayIsErr = false;
@@ -1213,6 +1380,9 @@ export default {
       this.detResolvingEpIdx = -1;
       this.detStateText = '正在匹配播放源…';
       this.mode = 'detail';
+      if (this.detAnime && this.detAnime.cover) {
+        this.enqueueCoversFromList([this.detAnime.cover], 1);
+      }
       if (anime.id > 0 && !anime.summary) {
         const cachedDet = getDetailFromCache(this.dataCache, anime.id);
         if (cachedDet && cachedDet.item) {
@@ -1231,6 +1401,9 @@ export default {
         }
       }
       const cached = this.restoreCachedDetailSources(this.detAnime);
+      if (this.detAnime && this.detAnime.cover) {
+        this.enqueueCoversFromList([this.detAnime.cover], 1);
+      }
       if (cached && cached.length) {
         this.detSources = cached;
         this.detSrcIdx = 0;
@@ -1288,6 +1461,9 @@ export default {
       this.detResolvingEpIdx = -1;
       this.mode = 'detail';
       const cached = this.restoreCachedDetailSources(this.detAnime);
+      if (this.detAnime && this.detAnime.cover) {
+        this.enqueueCoversFromList([this.detAnime.cover], 1);
+      }
       if (cached && cached.length) {
         this.detSources = cached;
         this.detSrcIdx = 0;
@@ -1307,16 +1483,38 @@ export default {
       const gen = (this._detGen || 0) + 1;
       this._detGen = gen;
       this._detUserPickedSrc = true;
-      const rule = this.rules.find((x) => x.name === h.ruleName) || this.rules[0];
-      if (!rule) return;
+      const rawCover = h.cover || this.findFallbackCover(h);
       this.detAnime = {
         id: h.subjectId || 0,
         name: h.name,
         nameCn: h.nameCn || h.name,
-        cover: h.cover || '',
+        cover: rawCover || '',
         summary: '',
         tags: []
       };
+      if (rawCover) this.enqueueCoversFromList([rawCover], 1);
+      const cachedSources = this.restoreCachedDetailSources(this.detAnime);
+      if (cachedSources && cachedSources.length) {
+        const matchIdx = cachedSources.findIndex((s) =>
+          ((s.rule && s.rule.name) === h.ruleName || s.label === h.ruleName) &&
+          (!h.sourceSrc || s.src === h.sourceSrc)
+        );
+        if (matchIdx >= 0) {
+          this.detSources = cachedSources;
+          this.detSrcIdx = matchIdx;
+          this.detRoadIdx = h.roadIdx || 0;
+          this.detMatching = false;
+          this.detProbing = false;
+          this.detPlayStatusText = '';
+          this.detPlayIsErr = false;
+          this.mode = 'detail';
+          await this.ensureSourceChapters(matchIdx);
+          this.onPlayEpisode(h.epIdx || 0);
+          return;
+        }
+      }
+      const rule = this.rules.find((x) => x.name === h.ruleName) || this.rules[0];
+      if (!rule) return;
       this.detSources = [{
         key: rule.name + '::' + h.sourceSrc,
         label: rule.name,
@@ -1386,17 +1584,60 @@ export default {
       if (this._detGen !== gen) return;
       this.detMatching = false;
       if (!hits.length) {
+        const offSrc = this.buildOfflineCacheSource();
+        if (offSrc) {
+          this.detSources = [offSrc];
+          this.detSrcIdx = 0;
+          this.detRoadIdx = 0;
+          this.detStateText = '';
+          this.detPlayIsErr = false;
+          this.detPlayStatusText = '当前离线模式，已加载本地缓存剧集';
+          this.syncDetLists();
+          return;
+        }
         this.detSources = [];
         this.detStateText = '已启用规则源均未搜到该番剧，请到「搜索」页手动搜索或同步规则';
         return;
       }
       await this.probeAndRankDetailSources(hits, gen);
     },
+    buildOfflineCacheSource() {
+      const eps = listCachedEpisodesForAnime(this.videoCacheList, this.detAnime);
+      if (!eps.length) return null;
+      return {
+        key: 'offline::cache',
+        label: '本地缓存',
+        rule: { name: '本地缓存' },
+        src: 'offline',
+        roads: [{
+          name: '已缓存剧集 (' + eps.length + ')',
+          episodes: eps.map((vc) => ({
+            epIdx: Number(vc.epIdx) || 0,
+            name: vc.epName || ('第' + ((Number(vc.epIdx) || 0) + 1) + '集'),
+            url: toFilePlayUrl(vc.localPath)
+          }))
+        }],
+        available: true,
+        speedKBps: 0,
+        latencyMs: 0,
+        speedText: '本地秒播',
+        bestRoadIdx: 0
+      };
+    },
     async ensureSourceChapters(idx) {
       const s = this.detSources[idx];
       if (!s) return;
+      if (Array.isArray(s.roads) && s.roads.length) {
+        this.detStateText = '';
+        this.syncDetLists();
+        const age = Date.now() - (Number(s.chaptersAt) || 0);
+        if (s.rule && s.src && s.src !== 'offline' && age > CHAPTER_CACHE_TTL_MS) {
+          this.refreshSourceChaptersInBg(idx, this._detGen);
+        }
+        return;
+      }
       if (Array.isArray(s.roads)) {
-        this.detStateText = s.roads.length ? '' : '该源暂无可用选集';
+        this.detStateText = '该源暂无可用选集';
         this.syncDetLists();
         return;
       }
@@ -1404,13 +1645,40 @@ export default {
       const r = await fetchChaptersByRule(s.rule, s.src);
       if (r.ok && r.roads.length) {
         s.roads = r.roads;
+        s.chaptersAt = Date.now();
         this.detRoadIdx = Math.min(this.detRoadIdx || 0, r.roads.length - 1);
         this.detStateText = '';
+        this.saveDetailStreamCache(this.detAnime, this.detSources);
       } else {
+        const offSrc = this.buildOfflineCacheSource();
+        if (offSrc && !this.detSources.some((x) => x.key === 'offline::cache')) {
+          this.detSources = this.detSources.concat([offSrc]);
+          this.detSrcIdx = this.detSources.length - 1;
+          this.detRoadIdx = 0;
+          this.detStateText = '';
+          this.detPlayIsErr = false;
+          this.detPlayStatusText = '在线列表获取失败，已切换本地缓存剧集';
+          this.syncDetLists();
+          return;
+        }
         s.roads = [];
         this.detStateText = r.message || '该源选集解析失败，请切换其他规则源';
       }
       this.syncDetLists();
+    },
+    async refreshSourceChaptersInBg(idx, gen) {
+      const s = this.detSources[idx];
+      if (!s || !s.rule || !s.src || s.src === 'offline') return;
+      try {
+        const r = await fetchChaptersByRule(s.rule, s.src);
+        if (this._detGen !== gen) return;
+        if (r && r.ok && Array.isArray(r.roads) && r.roads.length) {
+          s.roads = r.roads;
+          s.chaptersAt = Date.now();
+          if (this.detSrcIdx === idx) this.syncDetLists();
+          this.saveDetailStreamCache(this.detAnime, this.detSources);
+        }
+      } catch (e) {}
     },
     async onPickDetSource(idx) {
       this._detUserPickedSrc = true;
@@ -1465,6 +1733,8 @@ export default {
     },
     async onClearDataCache() {
       this.dataCache = await clearDataCache();
+      this.coverCache = await clearCoverCache(this.coverCache);
+      this._coverQueuedSet = {};
       this.dataCacheClearedNote = '已清理';
       setTimeout(() => { this.dataCacheClearedNote = ''; }, 2000);
     },
@@ -1472,7 +1742,7 @@ export default {
       if (!vc || vc.status !== 'done' || !vc.localPath) return;
       const playUrl = toFilePlayUrl(vc.localPath);
       const title = ((vc.nameCn || vc.name) || '离线缓存') + ' · ' + vc.epName;
-      await playWithSystemPlayer(playUrl, title, { videoRef: this.$refs.sysAudioBridge });
+      launchBuiltinPlayer(playUrl, title, {});
     },
     async onDeleteVideoCache(cacheId) {
       if (!this._dlJobs) this._dlJobs = {};
@@ -1578,8 +1848,9 @@ export default {
 
       const existing = findCachedEpisode(this.videoCacheList, this.detAnime, epIdx, ep.name);
       if (existing && existing.status === 'done') {
+        await this.onDeleteVideoCache(existing.cacheId);
         this.detPlayIsErr = false;
-        this.detPlayStatusText = ep.name + ' 已在离线缓存中（' + formatBytes(existing.bytesDone) + '）';
+        this.detPlayStatusText = '已删除 ' + ep.name + ' 的离线缓存';
         return;
       }
       if (existing && existing.status === 'downloading') {
@@ -1620,14 +1891,13 @@ export default {
       const ep = road && road.episodes && road.episodes[epIdx];
       if (!ep) return;
 
-      const cachedEp = findCachedEpisode(this.videoCacheList, this.detAnime, epIdx, ep.name);
+      const targetEpIdx = (ep && typeof ep.epIdx === 'number') ? ep.epIdx : epIdx;
+      const cachedEp = findCachedEpisode(this.videoCacheList, this.detAnime, targetEpIdx, ep.name);
       if (cachedEp && cachedEp.status === 'done' && cachedEp.localPath) {
         const animeTitle = (this.detAnime && (this.detAnime.nameCn || this.detAnime.name)) || '番剧播放';
-        const launched = await playWithSystemPlayer(toFilePlayUrl(cachedEp.localPath), animeTitle + ' · ' + ep.name, {
-          videoRef: this.$refs.sysAudioBridge
-        });
+        const launched = launchBuiltinPlayer(toFilePlayUrl(cachedEp.localPath), animeTitle + ' · ' + ep.name, {});
         this.detPlayIsErr = !(launched && launched.ok);
-        this.detPlayStatusText = (launched && launched.ok) ? ('已使用离线缓存播放：' + ep.name) : ((launched && launched.message) || '离线播放失败');
+        this.detPlayStatusText = (launched && launched.ok) ? ('已使用内置播放器播放缓存：' + ep.name) : ((launched && launched.message) || '离线播放失败');
         return;
       }
 
@@ -1642,20 +1912,47 @@ export default {
       let resolved = await resolveEpisodeStream(src.rule, ep.url);
       if (this._playGen !== gen) return;
 
-      // 当前线路解析失败时，自动顺序回退尝试同源其他线路
+      const checkPlayable = async (st) => {
+        if (!st || !st.ok || !st.url) return { ok: false, reason: (st && st.message) || '流解析失败' };
+        try {
+          const spd = await Promise.race([
+            measureStreamSpeed(st.url, { 'User-Agent': st.userAgent || '', Referer: st.referer || '' }),
+            new Promise((resolve) => setTimeout(() => resolve({ ok: true }), 3500))
+          ]);
+          if (spd && !spd.ok && spd.mediaKind) {
+            return { ok: false, reason: spd.reason || '异常伪装流，播放器不支持' };
+          }
+        } catch (e) {}
+        return { ok: true };
+      };
+
+      let rejectedReason = '';
+      if (resolved && resolved.ok && resolved.url) {
+        const chk = await checkPlayable(resolved);
+        if (this._playGen !== gen) return;
+        if (!chk.ok) {
+          rejectedReason = chk.reason;
+          resolved = { ok: false, message: chk.reason };
+        }
+      }
+
+      // 当前线路解析失败或为异常伪装流时，自动顺序回退尝试同源其他线路
       if ((!resolved || !resolved.ok || !resolved.url) && src.roads.length > 1) {
         for (let r = 0; r < src.roads.length; r++) {
           if (r === this.detRoadIdx) continue;
           const altEp = src.roads[r] && src.roads[r].episodes && src.roads[r].episodes[epIdx];
           if (!altEp || !altEp.url) continue;
-          this.detPlayStatusText = '正在尝试线路「' + src.roads[r].name + '」…';
+          this.detPlayStatusText = (rejectedReason ? (rejectedReason + '，') : '') + '正在尝试线路「' + src.roads[r].name + '」…';
           const altRes = await resolveEpisodeStream(src.rule, altEp.url);
           if (this._playGen !== gen) return;
-          if (altRes && altRes.ok && altRes.url) {
+          const altChk = await checkPlayable(altRes);
+          if (this._playGen !== gen) return;
+          if (altRes && altRes.ok && altRes.url && altChk.ok) {
             resolved = altRes;
             chosenRoadIdx = r;
             chosenEp = altEp;
             this.detRoadIdx = r;
+            src.bestRoadIdx = r;
             this.syncDetLists();
             break;
           }
@@ -1697,7 +1994,7 @@ export default {
       }, this.collects);
       saveHistory(this.historyRaw, this.collects);
 
-      // 参照 BiliNext：同步音频路由并拉起有道系统视频播放器
+      // 在线播放：同步蓝牙 A2DP / 扬声器音频路由并拉起系统视频播放器（8001661999525016）
       this.detPlayStatusText = '正在拉起系统播放器…';
       const launched = await playWithSystemPlayer(resolved.url, fullTitle, {
         videoRef: this.$refs.sysAudioBridge
@@ -1706,7 +2003,7 @@ export default {
       this.detResolvingEpIdx = -1;
       if (launched && launched.ok) {
         this.detPlayIsErr = false;
-        this.detPlayStatusText = '已调用系统播放器：' + chosenEp.name;
+        this.detPlayStatusText = '已拉起系统播放器：' + chosenEp.name;
       } else {
         this.detPlayIsErr = true;
         this.detPlayStatusText = (launched && launched.message) || '拉起系统播放器失败';

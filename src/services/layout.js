@@ -44,6 +44,10 @@ export function buildLayout(width, height) {
   const topBarH = clamp(round((36 * H) / BASE.height), 30, 44);
   const bodyH = Math.max(60, H - topBarH);
 
+  // ---------- 二维表格卡片（历史 / 缓存 / 设置 / 规则） ----------
+  const tableCols = clamp(Math.floor((contentW - GRID_PAD_LEFT - 14) / 260), 2, 5);
+  const tableCard = Math.floor((contentW - GRID_PAD_LEFT - GRID_GAP * tableCols - 14) / tableCols);
+
   // ---------- 详情态（针对矮宽屏的左右双栏） ----------
   const detailLeft = clamp(round((284 * W) / BASE.width), 224, 340);
   const detailRight = Math.max(240, W - detailLeft);
@@ -64,6 +68,10 @@ export function buildLayout(width, height) {
       width: contentW,
       thumbW: card,
       thumbH: thumbH
+    },
+    table: {
+      cols: tableCols,
+      card: tableCard
     },
     detail: {
       left: detailLeft,
@@ -110,6 +118,7 @@ export function layoutStyles(L) {
     browseBody: { width: px(L.content.width), height: px(L.content.bodyH) },
     wide: { width: px(Math.max(200, L.content.width - 20)) },
     grid: { width: px(L.grid.width) },
+    tableCard: { width: px(L.table.card) },
     card: { width: px(L.grid.card) },
     thumb: { width: px(L.grid.card), height: px(L.grid.thumbH) },
     vinfo: { width: px(L.grid.card) },

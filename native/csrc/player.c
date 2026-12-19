@@ -608,6 +608,19 @@ static int render_start(int x, int y, int w, int h) {
      *   open(O_WRONLY|O_NONBLOCK) 又会因"没有读者"返回 ENXIO，两边互等死锁。
      *   fdsrc 自己会把 fd 设成非阻塞并用 poll 等待，所以传进去时非阻塞是安全的。
      * 排查开关：/tmp/vp_filesrc.on → 退回 filesrc（老行为），便于对照。 */
+    int has_mpp_rot = 0, has_kms_far = 0, has_kms_sv = 0;
+    {
+        static int probed = 0, c_rot = 0, c_far = 0, c_sv = 0;
+        if (!probed) {
+            probed = 1;
+            c_rot = (system("gst-inspect-1.0 mppvideodec 2>/dev/null | grep -q 'rotation'") == 0);
+            c_far = (system("gst-inspect-1.0 kmssink 2>/dev/null | grep -q 'force-aspect-ratio'") == 0);
+            c_sv  = (system("gst-inspect-1.0 kmssink 2>/dev/null | grep -q 'skip-vsync'") == 0);
+        }
+        has_mpp_rot = c_rot;
+        has_kms_far = c_far;
+        has_kms_sv  = c_sv;
+    }
     snprintf(rotation, sizeof(rotation), "rotation=%d", rot);
     snprintf(rect, sizeof(rect), "render-rectangle=<%d,%d,%d,%d>", px, y, w, h);
     if (getenv("PENBILI_GST_CONVERT")) extra = "videoconvert";
@@ -683,7 +696,7 @@ static int render_start(int x, int y, int w, int h) {
         argv[i++] = (char *)"h264parse";
         argv[i++] = (char *)"!";
         argv[i++] = (char *)"mppvideodec";
-        argv[i++] = rotation;
+        if (has_mpp_rot) argv[i++] = rotation;
         argv[i++] = (char *)"!";
         /* ---- v3.2.0 帧率上限（「我的 → 视频调节 / 直播」的帧率设置）----
          *
@@ -809,8 +822,11 @@ static int render_start(int x, int y, int w, int h) {
                 char vs[400];
                 snprintf(vs, sizeof(vs),
                         "video-sink=\"kmssink plane-id=" KMS_ID_STR " driver-name=rockchip %s "
-                        "%s %s force-aspect-ratio=false skip-vsync=true %s\"",
-                        sync, late, qos, rect);
+                        "%s %s %s %s %s\"",
+                        sync, late, qos,
+                        has_kms_far ? "force-aspect-ratio=false" : "",
+                        has_kms_sv ? "skip-vsync=true" : "",
+                        rect);
                 argv[i++] = (char *)"fpsdisplaysink";
                 argv[i++] = (char *)"signal-fps-measurements=true";
                 argv[i++] = (char *)"fps-update-interval=1000";
@@ -859,13 +875,8 @@ static int render_start(int x, int y, int w, int h) {
                  * 排查开关：/tmp/vp_nolate.on → 回退 max-lateness=-1 qos=false。 */
                 argv[i++] = strdup(late);
                 argv[i++] = strdup(qos);
-                argv[i++] = (char *)"force-aspect-ratio=false";
-                /* v3.4.0：原子驱动下 kmssink 的 vsync 等待是**双份**的（自己等一次，
-                 * drmModeAtomicCommit 内部再等一次），60fps 内容因此只跑到 57.45fps
-                 * （8s 素材耗时 8747ms）。加 skip-vsync=true 后 8410ms / 60.19fps。
-                 * 它只跳过 flip 之后那次多余等待，**不影响按 PTS 对齐 vblank**，
-                 * 所以不会撕裂；配合上面的 videorate 归一才是完整的帧节奏方案。 */
-                argv[i++] = (char *)"skip-vsync=true";
+                if (has_kms_far) argv[i++] = (char *)"force-aspect-ratio=false";
+                if (has_kms_sv) argv[i++] = (char *)"skip-vsync=true";
                 argv[i++] = rect;
             }
         }
@@ -1873,21 +1884,27 @@ static int detect_bt_pcm(char *out, int n) {
     if (!out || n <= 0) return -1;
     out[0] = '\0';
     fp = popen(BT_LIST_CMD, "r");
-    if (!fp) return -1;
-    while (fgets(line, sizeof(line), fp)) {
-        char *p = strstr(line, "bluealsa:");
-        if (p) {
-            char *end = p;
-            while (*end && *end != ' ' && *end != '\n' && *end != '\r' && *end != '\t') end++;
-            if (end > p && (int)(end - p) < n) {
-                memcpy(out, p, (size_t)(end - p));
-                out[end - p] = '\0';
+    if (fp) {
+        while (fgets(line, sizeof(line), fp)) {
+            char *p = strstr(line, "bluealsa:");
+            if (p) {
+                char *end = p;
+                char cand[256];
+                size_t len;
+                while (*end && *end != ' ' && *end != '\n' && *end != '\r' && *end != '\t') end++;
+                len = (size_t)(end - p);
+                if (len == 0 || len >= sizeof(cand) || (int)len >= n) continue;
+                memcpy(cand, p, len);
+                cand[len] = '\0';
+                /* 跳过通话 PROFILE=sco，只选媒体 PROFILE=a2dp */
+                if (!strstr(cand, "PROFILE=a2dp") && !strstr(cand, "PROFILE=A2DP")) continue;
+                memcpy(out, cand, len + 1);
                 pclose(fp);
                 return 0;
             }
         }
+        pclose(fp);
     }
-    pclose(fp);
     /* v2.3.1：bluealsa-aplay -L 在本机崩溃 ⇒ 回退 BlueZ，否则蓝牙永远选不中。 */
     if (detect_bt_pcm_bluez(out, n) == 0) {
         fprintf(stderr, "[PLAYER] bt via bluetoothctl: %s\n", out);

@@ -4,7 +4,7 @@
 //   2) 完整 XPath 引擎：| 并集、parent::/ancestor::/following-sibling::/preceding-sibling:: 轴、or/and/not()/text()/position()/last()
 //   3) 全套流提取：MacCMS encrypt 0/1/2 (%u unescape + Base64) + playerconfig/player/<from>.js、iframe 查询串解码、
 //      Packer eval(p,a,c,k,e,d) 解包、#EXTM3U 内容直嗅、Master M3U8 最优码率挑选、QuickJS 沙箱执行
-import { httpGet, httpGetJson, httpPost, httpPostJson, tryParseJson } from '../net.js';
+import { httpGet, httpGetJson, httpPost, httpPostJson, httpProbeBytes, tryParseJson } from '../net.js';
 import { KEYS, getJson, setJson, logWarn } from '../storage.js';
 import { executeHtmlInSandbox, decodeEmbeddedMediaUrl } from './js_sandbox.js';
 
@@ -1832,6 +1832,85 @@ export function formatSpeedText(kbps) {
   return Math.round(v) + ' KB/s';
 }
 
+export function inspectMediaHeadHex(headHex) {
+  const hex = String(headHex || '').trim().toLowerCase();
+  if (!hex || hex.length < 4) {
+    return { valid: false, kind: 'empty', reason: '空响应或无有效媒体头' };
+  }
+  const bytes = [];
+  for (let i = 0; i + 1 < hex.length; i += 2) {
+    const v = parseInt(hex.slice(i, i + 2), 16);
+    if (!isNaN(v)) bytes.push(v);
+  }
+  if (!bytes.length) {
+    return { valid: false, kind: 'empty', reason: '空响应或无有效媒体头' };
+  }
+  // 伪装图片分片检测：部分 CDN 在 TS 前拼接 1x1 PNG/JPG/GIF/WEBP 头，导致系统播放器渲染白屏正方形
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+      bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
+    return { valid: false, kind: 'png', reason: '图片伪装流(PNG)，播放器不支持' };
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { valid: false, kind: 'jpeg', reason: '图片伪装流(JPG)，播放器不支持' };
+  }
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
+      (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) {
+    return { valid: false, kind: 'gif', reason: '图片伪装流(GIF)，播放器不支持' };
+  }
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+    return { valid: false, kind: 'webp', reason: '图片伪装流(WEBP)，播放器不支持' };
+  }
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d && bytes[0] !== 0x47) {
+    return { valid: false, kind: 'bmp', reason: '图片伪装流(BMP)，播放器不支持' };
+  }
+  // 文本/网页/JSON 错误页检测
+  let off = 0;
+  while (off < bytes.length && (bytes[off] === 0x20 || bytes[off] === 0x09 || bytes[off] === 0x0a || bytes[off] === 0x0d)) off++;
+  if (off < bytes.length) {
+    const ch = bytes[off];
+    if (ch === 0x3c || ch === 0x7b || ch === 0x5b) {
+      let ascii = '';
+      for (let i = off; i < Math.min(bytes.length, off + 24); i++) {
+        ascii += String.fromCharCode(bytes[i]);
+      }
+      const low = ascii.toLowerCase();
+      if (low.indexOf('<!doc') === 0 || low.indexOf('<html') === 0 || low.indexOf('<head') === 0 ||
+          low.indexOf('<body') === 0 || low.indexOf('<script') === 0 || low.indexOf('<svg') === 0 ||
+          low.indexOf('<?xml') === 0 || ch === 0x7b || ch === 0x5b) {
+        return { valid: false, kind: 'text', reason: '返回非视频内容(网页/JSON)' };
+      }
+    }
+  }
+  // 标准 MPEG-TS 同步字节 0x47
+  if (bytes[0] === 0x47 && (bytes.length < 377 || (bytes[188] === 0x47 && bytes[376] === 0x47))) {
+    return { valid: true, kind: 'ts', reason: '' };
+  }
+  // ID3 前缀（HLS 音频/带 ID3 的 TS）
+  if (bytes.length >= 3 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+    return { valid: true, kind: 'id3', reason: '' };
+  }
+  // MP4 / fMP4 / M4S box
+  if (bytes.length >= 8) {
+    const box = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+    if (box === 'ftyp' || box === 'moof' || box === 'styp' || box === 'sidx' ||
+        box === 'moov' || box === 'mdat' || box === 'free' || box === 'wide') {
+      return { valid: true, kind: 'mp4', reason: '' };
+    }
+  }
+  // FLV / MKV / ADTS
+  if (bytes.length >= 4 && bytes[0] === 0x46 && bytes[1] === 0x4c && bytes[2] === 0x56 && bytes[3] === 0x01) {
+    return { valid: true, kind: 'flv', reason: '' };
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return { valid: true, kind: 'mkv', reason: '' };
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] === 0xf1 || bytes[1] === 0xf9)) {
+    return { valid: true, kind: 'aac', reason: '' };
+  }
+  return { valid: true, kind: 'unknown', reason: '' };
+}
+
 export async function measureStreamSpeed(streamUrl, headers) {
   const url = String(streamUrl || '').trim();
   if (!url) return { ok: false, speedKBps: 0, latencyMs: 0, speedText: '' };
@@ -1841,7 +1920,7 @@ export async function measureStreamSpeed(streamUrl, headers) {
     let m3u8Latency = 0;
     if (/\.m3u8(?:$|\?)/i.test(url)) {
       const t0 = Date.now();
-      const r = await httpGet(url, { headers: hdrs, timeout: 6000 });
+      const r = await httpGet(url, { headers: hdrs, timeout: 5000, retries: 0 });
       m3u8Latency = Math.max(1, Date.now() - t0);
       if (!(r.statusCode >= 200 && r.statusCode < 300) || !r.body) {
         return { ok: false, speedKBps: 0, latencyMs: m3u8Latency, speedText: '' };
@@ -1852,7 +1931,7 @@ export async function measureStreamSpeed(streamUrl, headers) {
         const best = selectBestM3u8Variant(text, url);
         if (best) {
           base = best;
-          const r2 = await httpGet(base, { headers: hdrs, timeout: 6000 });
+          const r2 = await httpGet(base, { headers: hdrs, timeout: 5000, retries: 0 });
           if (r2.statusCode >= 200 && r2.statusCode < 300 && r2.body) {
             text = String(r2.body);
           }
@@ -1874,30 +1953,36 @@ export async function measureStreamSpeed(streamUrl, headers) {
       targetUrl = segUrl;
     }
 
-    const rangeHdrs = Object.assign({}, hdrs, { Range: 'bytes=0-262143' });
+    const rangeHdrs = Object.assign({}, hdrs, { Range: 'bytes=0-32767' });
     const t1 = Date.now();
     try {
-      const sr = await httpGet(targetUrl, { headers: rangeHdrs, timeout: 6000 });
+      const sr = await httpProbeBytes(targetUrl, { headers: rangeHdrs, timeout: 7500, retries: 0 });
       const elapsed = Math.max(1, Date.now() - t1);
       if (!(sr.statusCode >= 200 && sr.statusCode < 300)) {
-        return { ok: false, speedKBps: 0, latencyMs: elapsed, speedText: '' };
+        return { ok: false, speedKBps: 0, latencyMs: elapsed, speedText: '', reason: 'HTTP ' + sr.statusCode };
       }
-      const bodyLen = typeof sr.body === 'string' ? sr.body.length : 0;
-      const estBytes = sr.statusCode === 206 ? Math.max(bodyLen, 262144) : Math.max(bodyLen, 131072);
+      if (sr.headHex) {
+        const sig = inspectMediaHeadHex(sr.headHex);
+        if (!sig.valid) {
+          return { ok: false, speedKBps: 0, latencyMs: elapsed, speedText: '', reason: sig.reason, mediaKind: sig.kind };
+        }
+      }
+      const bodyLen = typeof sr.len === 'number' && sr.len > 0 ? sr.len : 0;
+      const estBytes = bodyLen > 0 ? bodyLen : 32768;
       const speedKBps = Math.max(1, Math.round((estBytes / 1024) / (elapsed / 1000)));
       return { ok: true, speedKBps: speedKBps, latencyMs: elapsed, speedText: formatSpeedText(speedKBps) };
     } catch (segErr) {
       const elapsed = Math.max(1, Date.now() - t1);
       const msg = String((segErr && segErr.message) || segErr || '');
       if (/BAD_JSON/i.test(msg)) {
-        const speedKBps = Math.max(1, Math.round(256 / (elapsed / 1000)));
+        const speedKBps = Math.max(1, Math.round(32 / (elapsed / 1000)));
         return { ok: true, speedKBps: speedKBps, latencyMs: elapsed, speedText: formatSpeedText(speedKBps) };
       }
       if (m3u8Latency > 0) {
         const fallbackKBps = Math.max(10, Math.round(64 / (m3u8Latency / 1000)));
         return { ok: true, speedKBps: fallbackKBps, latencyMs: m3u8Latency, speedText: formatSpeedText(fallbackKBps) };
       }
-      return { ok: false, speedKBps: 0, latencyMs: elapsed, speedText: '' };
+      return { ok: false, speedKBps: 0, latencyMs: elapsed, speedText: '', reason: '分片测速失败' };
     }
   } catch (e) {
     return { ok: false, speedKBps: 0, latencyMs: 0, speedText: '' };
@@ -2027,7 +2112,7 @@ export async function probeAnimeSourceStream(source, opts) {
     const t0 = Date.now();
     let roads = Array.isArray(source.roads) && source.roads.length ? source.roads : null;
     if (!roads) {
-      const ch = await withTimeout(fetchChaptersByRule(source.rule, source.src), 10000, { ok: false, roads: [], message: '获取选集超时' });
+      const ch = await withTimeout(fetchChaptersByRule(source.rule, source.src), 14000, { ok: false, roads: [], message: '获取选集超时' });
       if (isCancelled()) return null;
       if (!ch || !ch.ok || !Array.isArray(ch.roads) || !ch.roads.length) {
         return Object.assign({}, source, {
@@ -2044,28 +2129,41 @@ export async function probeAnimeSourceStream(source, opts) {
       }
       roads = ch.roads;
     }
-    const maxRoads = Math.min(2, roads.length);
+    const maxRoads = Math.min(3, roads.length);
     let resolvedStream = null;
     let bestRoadIdx = 0;
+    let bestSpeed = null;
+    let lastFailReason = '';
     for (let r = 0; r < maxRoads; r++) {
       if (isCancelled()) return null;
       const ep = roads[r] && roads[r].episodes && roads[r].episodes[0];
       if (!ep || !ep.url) continue;
-      const st = await withTimeout(resolveEpisodeStream(source.rule, ep.url), 14000, { ok: false, url: '', timedOut: true })
+      const st = await withTimeout(resolveEpisodeStream(source.rule, ep.url), 10000, { ok: false, url: '', timedOut: true })
         .catch(() => ({ ok: false, url: '' }));
-      if (st && st.ok && st.url) {
+      if (!st || !st.ok || !st.url) {
+        if (st && st.message) lastFailReason = st.message;
+        continue;
+      }
+      const spd = await withTimeout(measureStreamSpeed(st.url, {
+        'User-Agent': st.userAgent || RULE_UA,
+        Referer: st.referer || ''
+      }), 10000, { ok: false, speedKBps: 0, latencyMs: Math.max(1, Date.now() - t0), speedText: '', reason: '测速超时' });
+      if (isCancelled()) return null;
+      if (spd && spd.ok) {
         resolvedStream = st;
         bestRoadIdx = r;
+        bestSpeed = spd;
         break;
       }
+      lastFailReason = (spd && spd.reason) || '流不可用';
     }
     if (isCancelled()) return null;
-    if (!resolvedStream || !resolvedStream.ok || !resolvedStream.url) {
+    if (!resolvedStream || !bestSpeed || !bestSpeed.ok) {
       return Object.assign({}, source, {
         roads: roads,
         available: false,
         probeStatus: 'fail',
-        probeReason: '流不可用',
+        probeReason: lastFailReason || '流不可用',
         speedKBps: 0,
         latencyMs: 0,
         speedText: '',
@@ -2073,14 +2171,9 @@ export async function probeAnimeSourceStream(source, opts) {
         bestRoadIdx: 0
       });
     }
-    const spd = await withTimeout(measureStreamSpeed(resolvedStream.url, {
-      'User-Agent': resolvedStream.userAgent || RULE_UA,
-      Referer: resolvedStream.referer || ''
-    }), 8000, { ok: false, speedKBps: 0, latencyMs: Math.max(1, Date.now() - t0), speedText: '' });
-    if (isCancelled()) return null;
-    const speedKBps = (spd && spd.speedKBps) || 0;
-    const latencyMs = (spd && spd.latencyMs) || Math.max(1, Date.now() - t0);
-    const speedText = (spd && spd.speedText) || formatSpeedText(speedKBps);
+    const speedKBps = bestSpeed.speedKBps || 0;
+    const latencyMs = bestSpeed.latencyMs || Math.max(1, Date.now() - t0);
+    const speedText = bestSpeed.speedText || formatSpeedText(speedKBps);
     const qualityScore = computeStreamQualityScore({ available: true, speedKBps: speedKBps, latencyMs: latencyMs });
     const parts = [];
     if (speedText) parts.push(speedText);
@@ -2108,7 +2201,7 @@ export async function probeAnimeSourceStream(source, opts) {
     bestRoadIdx: 0
   });
   try {
-    return await withTimeout(task, 24000, timeoutFallback);
+    return await withTimeout(task, 35000, timeoutFallback);
   } catch (e) {
     return Object.assign({}, source, {
       available: false,

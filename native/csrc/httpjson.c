@@ -26,11 +26,14 @@
 #include <quickjs/quickjs.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -505,6 +508,38 @@ static char *marshal_result(long status, int curlCode, const char *errMsg, struc
     return out.data;
 }
 
+static char *marshal_probe_result(long status, int curlCode, const char *errMsg, struct resp_buf *b, int insecure) {
+    static const char hex[] = "0123456789abcdef";
+    struct resp_buf out;
+    size_t n = 0;
+    size_t i = 0;
+    memset(&out, 0, sizeof(out));
+    buf_put(&out, "{\"status\":", 10);
+    buf_put_int(&out, status);
+    buf_put(&out, ",\"curlCode\":", 12);
+    buf_put_int(&out, curlCode);
+    buf_put(&out, ",\"insecure\":", 12);
+    buf_put_int(&out, insecure ? 1 : 0);
+    buf_put(&out, ",\"error\":", 9);
+    if (errMsg) buf_put_json_string(&out, errMsg, strlen(errMsg));
+    else buf_put(&out, "null", 4);
+    buf_put(&out, ",\"len\":", 7);
+    buf_put_int(&out, (long)(b ? b->len : 0));
+    buf_put(&out, ",\"headHex\":\"", 12);
+    if (b && b->data && b->len > 0) {
+        n = b->len < 512 ? b->len : 512;
+        for (i = 0; i < n; i++) {
+            unsigned char ch = (unsigned char)b->data[i];
+            char pair[2];
+            pair[0] = hex[(ch >> 4) & 0x0f];
+            pair[1] = hex[ch & 0x0f];
+            buf_put(&out, pair, 2);
+        }
+    }
+    buf_put(&out, "\"}", 2);
+    return out.data;
+}
+
 static void *job_thread(void *arg) {
     struct job *j = (struct job *)arg;
     struct resp_buf b;
@@ -541,7 +576,9 @@ static void *job_thread(void *arg) {
             insecure = 1;
         }
     }
-    res = marshal_result(status, code, err, &b, insecure);
+    res = (j->is_get == 2)
+        ? marshal_probe_result(status, code, err, &b, insecure)
+        : marshal_result(status, code, err, &b, insecure);
     if (b.data) free(b.data);
     if (err) free(err);
 
@@ -641,15 +678,14 @@ static JSValue js_start_post(JSContext *ctx, JSValueConst this_val, int argc, JS
 }
 
 /* startGet(url, headers, timeoutMs) -> 任务 id（0 表示失败），后台 pthread 执行 GET */
-static JSValue js_start_get(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+static JSValue start_get_job(JSContext *ctx, int argc, JSValueConst *argv, int isGetKind, const char *sigName) {
     const char *url = NULL;
     const char *headers = NULL;
     int timeoutMs = 15000;
     struct job *j = NULL;
     pthread_t th;
 
-    (void)this_val;
-    if (argc < 1) return JS_ThrowTypeError(ctx, "startGet(url, headers, timeoutMs)");
+    if (argc < 1) return JS_ThrowTypeError(ctx, "%s", sigName);
     url = JS_ToCString(ctx, argv[0]);
     if (!url) return JS_EXCEPTION;
     if (argc > 1 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) headers = JS_ToCString(ctx, argv[1]);
@@ -669,7 +705,7 @@ static JSValue js_start_get(JSContext *ctx, JSValueConst this_val, int argc, JSV
     j->timeoutMs = (long)timeoutMs;
     j->mode = 0;
     j->state = 0;
-    j->is_get = 1;
+    j->is_get = isGetKind;
     JS_FreeCString(ctx, url);
     if (headers) JS_FreeCString(ctx, headers);
     if (!j->url || !j->headers || !j->body) {
@@ -701,6 +737,16 @@ static JSValue js_start_get(JSContext *ctx, JSValueConst this_val, int argc, JSV
     }
     pthread_detach(th);
     return JS_NewInt32(ctx, j->id);
+}
+
+static JSValue js_start_get(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    return start_get_job(ctx, argc, argv, 1, "startGet(url, headers, timeoutMs)");
+}
+
+static JSValue js_start_probe(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    return start_get_job(ctx, argc, argv, 2, "startProbe(url, headers, timeoutMs)");
 }
 
 /* takeResult(id) -> 结果 JSON 字符串；未完成返回 null */
@@ -1094,6 +1140,56 @@ static int dl_fetch_to_fp(const char *url, const char *headersText, FILE *fp, st
     return 0;
 }
 
+static int ends_with_ci(const char *s, const char *suf) {
+    size_t sl, fl;
+    if (!s || !suf) return 0;
+    sl = strlen(s);
+    fl = strlen(suf);
+    if (sl < fl) return 0;
+    return strcasecmp(s + sl - fl, suf) == 0;
+}
+
+static int run_ffmpeg_remux(const char *src_path, const char *dst_path, int with_aac_bsf) {
+    pid_t pid = fork();
+    int status = 0;
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        if (with_aac_bsf) {
+            char *const argv[] = {
+                "ffmpeg", "-v", "error", "-y",
+                "-i", (char *)src_path,
+                "-c", "copy", "-bsf:a", "aac_adtstoasc",
+                "-movflags", "+faststart",
+                "-f", "mp4", (char *)dst_path, NULL
+            };
+            execvp("/bin/ffmpeg", argv);
+            execvp("ffmpeg", argv);
+        } else {
+            char *const argv[] = {
+                "ffmpeg", "-v", "error", "-y",
+                "-i", (char *)src_path,
+                "-c", "copy",
+                "-movflags", "+faststart",
+                "-f", "mp4", (char *)dst_path, NULL
+            };
+            execvp("/bin/ffmpeg", argv);
+            execvp("ffmpeg", argv);
+        }
+        _exit(127);
+    }
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
+}
+
 static void *dl_thread(void *arg) {
     struct dl_job *j = (struct dl_job *)arg;
     FILE *fp = NULL;
@@ -1143,6 +1239,44 @@ static void *dl_thread(void *arg) {
     }
 
     fclose(fp);
+
+    if (!j->cancelled && rc == 0 && j->is_seg && ends_with_ci(j->dest, ".mp4")) {
+        char remux_tmp[540];
+        struct stat st;
+        int remux_ok = 0;
+        snprintf(remux_tmp, sizeof(remux_tmp), "%s.remux.mp4", j->dest);
+        if (run_ffmpeg_remux(j->tmp_dest, remux_tmp, 1) == 0 ||
+            run_ffmpeg_remux(j->tmp_dest, remux_tmp, 0) == 0) {
+            if (stat(remux_tmp, &st) == 0 && st.st_size > 0) {
+                remux_ok = 1;
+            }
+        }
+        if (remux_ok) {
+            unlink(j->tmp_dest);
+            pthread_mutex_lock(&g_dl_mu);
+            if (j->cancelled) {
+                unlink(remux_tmp);
+                j->state = DL_STATE_CANCELLED;
+            } else if (rename(remux_tmp, j->dest) == 0) {
+                j->bytes_done = (long long)st.st_size;
+                j->bytes_total = (long long)st.st_size;
+                j->state = DL_STATE_DONE;
+            } else {
+                unlink(remux_tmp);
+                j->state = DL_STATE_ERROR;
+                snprintf(j->error, sizeof(j->error), "rename failed");
+            }
+            pthread_mutex_unlock(&g_dl_mu);
+            return NULL;
+        }
+        unlink(remux_tmp);
+        unlink(j->tmp_dest);
+        pthread_mutex_lock(&g_dl_mu);
+        j->state = DL_STATE_ERROR;
+        snprintf(j->error, sizeof(j->error), "mp4 remux failed");
+        pthread_mutex_unlock(&g_dl_mu);
+        return NULL;
+    }
 
     pthread_mutex_lock(&g_dl_mu);
     if (j->cancelled || rc == -2) {
@@ -1304,6 +1438,7 @@ static int httpjson_module_init(JSContext *ctx, JSModuleDef *m) {
     JS_SetPropertyStr(ctx, def, "postSync", JS_NewCFunction(ctx, js_post_sync, "postSync", 5));
     JS_SetPropertyStr(ctx, def, "startPost", JS_NewCFunction(ctx, js_start_post, "startPost", 4));
     JS_SetPropertyStr(ctx, def, "startGet", JS_NewCFunction(ctx, js_start_get, "startGet", 3));
+    JS_SetPropertyStr(ctx, def, "startProbe", JS_NewCFunction(ctx, js_start_probe, "startProbe", 3));
     JS_SetPropertyStr(ctx, def, "takeResult", JS_NewCFunction(ctx, js_take_result, "takeResult", 1));
     JS_SetPropertyStr(ctx, def, "cancelAll", JS_NewCFunction(ctx, js_cancel_all, "cancelAll", 0));
     JS_SetPropertyStr(ctx, def, "getBinary", JS_NewCFunction(ctx, js_get_binary, "getBinary", 3));
@@ -1319,6 +1454,7 @@ static int httpjson_module_init(JSContext *ctx, JSModuleDef *m) {
     JS_SetModuleExport(ctx, m, "postSync", JS_NewCFunction(ctx, js_post_sync, "postSync", 5));
     JS_SetModuleExport(ctx, m, "startPost", JS_NewCFunction(ctx, js_start_post, "startPost", 4));
     JS_SetModuleExport(ctx, m, "startGet", JS_NewCFunction(ctx, js_start_get, "startGet", 3));
+    JS_SetModuleExport(ctx, m, "startProbe", JS_NewCFunction(ctx, js_start_probe, "startProbe", 3));
     JS_SetModuleExport(ctx, m, "takeResult", JS_NewCFunction(ctx, js_take_result, "takeResult", 1));
     JS_SetModuleExport(ctx, m, "cancelAll", JS_NewCFunction(ctx, js_cancel_all, "cancelAll", 0));
     JS_SetModuleExport(ctx, m, "getBinary", JS_NewCFunction(ctx, js_get_binary, "getBinary", 3));
@@ -1341,6 +1477,7 @@ static JSModuleDef *httpjson_module_load(JSContext *ctx, const char *moduleName)
         JS_AddModuleExport(ctx, m, "postSync");
         JS_AddModuleExport(ctx, m, "startPost");
         JS_AddModuleExport(ctx, m, "startGet");
+        JS_AddModuleExport(ctx, m, "startProbe");
         JS_AddModuleExport(ctx, m, "takeResult");
         JS_AddModuleExport(ctx, m, "cancelAll");
         JS_AddModuleExport(ctx, m, "getBinary");

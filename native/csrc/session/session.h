@@ -128,8 +128,8 @@ typedef struct {
      */
     int cropX;
     int cropY;
-    /* 点播预缓冲时长（毫秒，0 = 关闭预缓冲，缺省 3000，范围 0..30000） */
-    int bufferMs;
+    int logicalW;
+    int logicalH;
 } pb2_open_req_t;
 
 void pb2_open_req_free(pb2_open_req_t *req);
@@ -172,8 +172,15 @@ int pb2_session_plane_id(void);
 int pb2_session_sw_scale(void);
 /* 本次会话 videoscale 输出倍率（100 = 与矩形等大） */
 int pb2_session_buf_scale(void);
+/* 【3.6.8】上一次双指缩放实际走了哪条路（诊断用）：
+ * path: 0=未缩放 1=正常 2=仅缩放降级 3=未生效；err: 位掩码；bw/bh: buffer 尺寸 */
+void pb2_session_zoom_stat(int *path, int *err, int *bw, int *bh);
 /* 1 = 本次会话因音频设备被占而主动降级为无声（画面正常） */
 int pb2_session_audio_off(void);
+/* 1 = 本次会话使用 waylandsink（UI 层可盖在画面上，弹幕由 UI 渲染） */
+int pb2_session_use_wayland(void);
+/* 1 = GStreamer 存在 flvdemux 插件 */
+int pb2_session_has_flvdemux(void);
 
 /*
  * gst 版本字符串（如 "GStreamer 1.22.0"）。gst_init 之前调用返回 NULL。

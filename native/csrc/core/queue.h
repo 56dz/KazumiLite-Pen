@@ -109,6 +109,11 @@ typedef enum {
     PB2_CMD_DM_FEED = 14, /* ptr -> char*（worker 负责 free；整片弹幕文本） */
     PB2_CMD_DM_MODE = 15, /* i64 = mode | (fontPx << 8)；mode 见 dm_overlay.h */
     PB2_CMD_DM_CLEAR = 16, /* 清空已加载的弹幕（切集 / seek 到别的分片） */
+    /* 【3.6.6】无感双指缩放：不动 buffer/caps/管线，只改 dest 矩形 + GstVideoCropMeta */
+    PB2_CMD_ZOOM = 17,
+    /* 【3.6.7】可见带：UI 实际占用列（带内坐标，native 加 panel_x_offset），供 ZOOM 裁 dest */
+    PB2_CMD_ZOOM_VIEW = 18,
+    PB2_CMD_SET_RATE = 19, /* i64 = rate * 100 (e.g. 100 = 1.0x, 150 = 1.5x) */
     PB2_CMD_QUIT = 10
 } pb2_cmd_type_t;
 

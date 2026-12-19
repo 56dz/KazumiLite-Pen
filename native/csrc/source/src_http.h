@@ -87,7 +87,10 @@ typedef struct {
     int is_http;
     int dual;                     /* 1 = 双 FIFO 双 demux 模式 */
     int active;
+    int rate_x100;                /* 播放倍速 * 100 (默认 100 = 1.0x) */
 } pb2_src_t;
+
+void pb2_src_set_rate(int rate_x100);
 
 /*
  * 启动媒体源。
@@ -152,8 +155,5 @@ int pb2_src_reap_if_dead(pb2_src_t *s);
  * 只在 worker 线程调用。
  */
 void pb2_src_cleanup_stale(void);
-
-/* 从 ffmpeg stderr 日志解析输入总时长（毫秒），未解析到返回 0 */
-long long pb2_src_probe_duration_ms(const pb2_src_t *s);
 
 #endif /* PENBILI_PB2_SRC_HTTP_H */

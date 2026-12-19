@@ -254,7 +254,7 @@ static JSValue js_open(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     if (duration_ms < 0) duration_ms = 0;
     if (fps < 1) fps = 24;
     if (fps > 240) fps = 240;
-    if (transpose < 1 || transpose > 3) transpose = 1;
+    if (transpose < 0 || transpose > 3) transpose = 2;
     if (fps_cap < 1 || fps_cap > 120) fps_cap = 0;
 
     req = (pb2_open_req_t *)calloc(1, sizeof(*req));
@@ -329,10 +329,10 @@ static JSValue js_open(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     req->cropY = (argc >= 22) ? (int)arg_int(ctx, argc, argv, 21, 0) : 0;
     if (req->cropX < 0 || req->cropX > 2048) req->cropX = 0;
     if (req->cropY < 0 || req->cropY > 2048) req->cropY = 0;
-    /* 第 23 位 = 视频缓冲时长（ms，0=关闭，缺省 3000，范围 0..30000） */
-    req->bufferMs = (argc >= 23) ? (int)arg_int(ctx, argc, argv, 22, 3000) : 3000;
-    if (req->bufferMs < 0) req->bufferMs = 0;
-    if (req->bufferMs > 30000) req->bufferMs = 30000;
+    req->logicalW = (argc >= 23) ? (int)arg_int(ctx, argc, argv, 22, 0) : 0;
+    req->logicalH = (argc >= 24) ? (int)arg_int(ctx, argc, argv, 23, 0) : 0;
+    if (req->logicalW < 0 || req->logicalW > 4096) req->logicalW = 0;
+    if (req->logicalH < 0 || req->logicalH > 4096) req->logicalH = 0;
 
     JS_FreeCString(ctx, input);
     if (audio_dev) JS_FreeCString(ctx, audio_dev);
@@ -476,6 +476,93 @@ static JSValue js_set_rect(JSContext *ctx, JSValueConst this_val, int argc, JSVa
 }
 
 /*
+ * setZoom(x, y, w, h)：双指缩放专用（不 seek、不改 caps、不重建管线）。
+ * 坐标为带内物理坐标（允许负值/越出面板），native 自行加 panel_x_offset。
+ */
+static JSValue js_set_zoom(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int32_t x = 0, y = 0, w = 0, h = 0;
+    int64_t packed;
+    if (argc >= 1) JS_ToInt32(ctx, &x, argv[0]);
+    if (argc >= 2) JS_ToInt32(ctx, &y, argv[1]);
+    if (argc >= 3) JS_ToInt32(ctx, &w, argv[2]);
+    if (argc >= 4) JS_ToInt32(ctx, &h, argv[3]);
+    if (x < -32768) x = -32768; if (x > 32767) x = 32767;
+    if (y < -32768) y = -32768; if (y > 32767) y = 32767;
+    if (w < 0) w = 0; if (w > 65535) w = 65535;
+    if (h < 0) h = 0; if (h > 65535) h = 65535;
+    packed = (int64_t)((uint32_t)(uint16_t)(int16_t)x)
+           | ((int64_t)((uint32_t)(uint16_t)(int16_t)y) << 16)
+           | ((int64_t)((uint32_t)(uint16_t)w) << 32)
+           | ((int64_t)((uint32_t)(uint16_t)h) << 48);
+    if (pb2_session_cmd(PB2_CMD_ZOOM, packed, NULL) != 0) {
+        return mk_fail(ctx, "PLAYER_BUSY", "queue full");
+    }
+    return mk_ok(ctx);
+}
+
+/*
+ * setZoomView(x, y, w, h)：设置可见带（带内物理坐标，native 加 panel_x_offset）。
+ */
+static JSValue js_set_zoom_view(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int32_t x = 0, y = 0, w = 0, h = 0;
+    int64_t packed;
+    if (argc >= 1) JS_ToInt32(ctx, &x, argv[0]);
+    if (argc >= 2) JS_ToInt32(ctx, &y, argv[1]);
+    if (argc >= 3) JS_ToInt32(ctx, &w, argv[2]);
+    if (argc >= 4) JS_ToInt32(ctx, &h, argv[3]);
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x > 32767) x = 32767;
+    if (y > 32767) y = 32767;
+    if (w <= 0 || h <= 0) {
+        return mk_fail(ctx, "PLAYER_BAD_ARG", "view must be positive");
+    }
+    if (w > 65535) w = 65535;
+    if (h > 65535) h = 65535;
+    packed = (int64_t)((uint32_t)(uint16_t)(int16_t)x)
+           | ((int64_t)((uint32_t)(uint16_t)(int16_t)y) << 16)
+           | ((int64_t)((uint32_t)(uint16_t)w) << 32)
+           | ((int64_t)((uint32_t)(uint16_t)h) << 48);
+    if (pb2_session_cmd(PB2_CMD_ZOOM_VIEW, packed, NULL) != 0) {
+        return mk_fail(ctx, "PLAYER_BUSY", "queue full");
+    }
+    return mk_ok(ctx);
+}
+
+/*
+ * zoomStat()：上一次双指缩放路径诊断（path: 1=正常 2=仅缩放 3=未生效）。
+ */
+static JSValue js_zoom_stat(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    int path = 0, err = 0, bw = 0, bh = 0;
+    JSValue res;
+    (void)this_val; (void)argc; (void)argv;
+    pb2_session_zoom_stat(&path, &err, &bw, &bh);
+    res = JS_NewObject(ctx);
+    mk_bool(ctx, "ok", 1, res);
+    mk_int(ctx, "path", path, res);
+    mk_int(ctx, "err", err, res);
+    mk_int(ctx, "bufW", bw, res);
+    mk_int(ctx, "bufH", bh, res);
+    return res;
+}
+
+static JSValue js_set_rate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    double r = 1.0;
+    int rx100;
+    (void)this_val;
+    if (argc >= 1 && JS_ToFloat64(ctx, &r, argv[0]) != 0) r = 1.0;
+    if (r < 0.5) r = 0.5;
+    if (r > 2.0) r = 2.0;
+    rx100 = (int)(r * 100.0 + 0.5);
+    if (pb2_session_cmd(PB2_CMD_SET_RATE, (int64_t)rx100, NULL) != 0) {
+        return mk_fail(ctx, "PLAYER_BUSY", "queue full");
+    }
+    return mk_ok(ctx);
+}
+
+/*
  * recover()：原地自愈，无参数、非阻塞。
  *
  * 【为什么必须有这个导出】以前 JS 侧 play_session.js 的 recoverSession()
@@ -545,7 +632,9 @@ static JSValue js_install_amr(JSContext *ctx, JSValueConst this_val, int argc, J
 
     char *argv2[4];
     char out[512];
-    argv2[0] = (char *)"/bin/miniapp_cli";
+    const char *cli_bin = (access("/bin/miniapp_cli", X_OK) == 0) ? "/bin/miniapp_cli"
+                                                                 : "/usr/bin/miniapp_cli";
+    argv2[0] = (char *)cli_bin;
     argv2[1] = (char *)"install";
     argv2[2] = (char *)path;
     argv2[3] = NULL;
@@ -676,6 +765,7 @@ static JSValue js_status(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     }
     mk_bool(ctx, "planeActive", st.planeActive, res);
     mk_bool(ctx, "pipelineAlive", st.pipelineAlive, res);
+    mk_bool(ctx, "useWayland", pb2_session_use_wayland(), res);
     /*
      * ==================== 【P1-8】兼容字段 ====================
      *
@@ -806,9 +896,114 @@ static JSValue js_status(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     return res;
 }
 
+static const char *hw_ci_strstr(const char *hay, const char *needle) {
+    size_t nlen;
+    if (!hay || !needle || !needle[0]) return NULL;
+    nlen = strlen(needle);
+    for (; *hay; hay++) {
+        size_t i;
+        for (i = 0; i < nlen; i++) {
+            char a = hay[i];
+            char b = needle[i];
+            if (!a) return NULL;
+            if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
+            if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
+            if (a != b) break;
+        }
+        if (i == nlen) return hay;
+    }
+    return NULL;
+}
+
+static void trim_ascii_tail(char *s) {
+    size_t n;
+    if (!s) return;
+    n = strlen(s);
+    while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' ' || s[n - 1] == '\t')) {
+        s[--n] = '\0';
+    }
+}
+
+static const char *match_hardware_label(const char *txt) {
+    if (!txt || !txt[0]) return "";
+    if (hw_ci_strstr(txt, "YDPX7 Pro") || hw_ci_strstr(txt, "YDPY02") ||
+        hw_ci_strstr(txt, "RK3562_Y02") || hw_ci_strstr(txt, "Y02") ||
+        hw_ci_strstr(txt, "X7 Pro")) {
+        return "X7 Pro";
+    }
+    if (hw_ci_strstr(txt, "Orange") || hw_ci_strstr(txt, "YDPX7") ||
+        hw_ci_strstr(txt, "YDPY01") || hw_ci_strstr(txt, "Y01")) {
+        return "X7";
+    }
+    if (hw_ci_strstr(txt, "Melon") || hw_ci_strstr(txt, "YDPX6") ||
+        hw_ci_strstr(txt, "X6 Pro")) {
+        return "X6 Pro";
+    }
+    if (hw_ci_strstr(txt, "Almond") || hw_ci_strstr(txt, "YDPP5")) {
+        return "P5";
+    }
+    return "";
+}
+
+static void extract_os_build_line(const char *osrel, char *out, size_t cap) {
+    const char *p;
+    size_t n = 0;
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!osrel || !osrel[0]) return;
+    p = strstr(osrel, "KERNEL=");
+    if (!p) p = strstr(osrel, "BUILD_INFO=");
+    if (!p) p = strstr(osrel, "PRETTY_NAME=");
+    if (!p) return;
+    while (*p && *p != '=') p++;
+    if (*p == '=') p++;
+    if (*p == '"') p++;
+    while (*p && *p != '"' && *p != '\n' && *p != '\r' && n + 1 < cap) {
+        out[n++] = *p++;
+    }
+    out[n] = '\0';
+    trim_ascii_tail(out);
+}
+
+static void read_hw_identity_once(const char **outBoard, const char **outOsBuild, const char **outHwModel) {
+    static int inited = 0;
+    static char board[160];
+    static char osBuild[192];
+    static char hwModel[32];
+    if (!inited) {
+        char osrel[1024];
+        const char *m = "";
+        board[0] = '\0';
+        osBuild[0] = '\0';
+        hwModel[0] = '\0';
+        if (pb2_read_small_file("/proc/device-tree/model", board, sizeof(board)) <= 0) {
+            pb2_read_small_file("/sys/firmware/devicetree/base/model", board, sizeof(board));
+        }
+        trim_ascii_tail(board);
+        osrel[0] = '\0';
+        if (pb2_read_small_file("/etc/os-release", osrel, sizeof(osrel)) > 0) {
+            extract_os_build_line(osrel, osBuild, sizeof(osBuild));
+        }
+        m = match_hardware_label(board);
+        if (!m[0]) m = match_hardware_label(osrel);
+        if (m[0]) {
+            snprintf(hwModel, sizeof(hwModel), "%s", m);
+        }
+        inited = 1;
+        pb2_logf("hw: board='%s' osBuild='%s' hwModel='%s'", board, osBuild, hwModel);
+    }
+    if (outBoard) *outBoard = board;
+    if (outOsBuild) *outOsBuild = osBuild;
+    if (outHwModel) *outHwModel = hwModel;
+}
+
 static JSValue js_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     JSValue res = JS_NewObject(ctx);
+    const char *board = "";
+    const char *osBuild = "";
+    const char *hwModel = "";
     (void)this_val; (void)argc; (void)argv;
+    read_hw_identity_once(&board, &osBuild, &hwModel);
     mk_bool(ctx, "ok", 1, res);
     mk_str(ctx, "module", PB2_MODULE_NAME, res);
     mk_str(ctx, "version", PB2_VERSION, res);
@@ -822,7 +1017,11 @@ static JSValue js_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     /* 真正生效的渲染矩形 "<x,y,w,h>"（面板坐标，已含 panelOffset） */
     mk_str(ctx, "rect", pb2_session_rect(), res);
     mk_bool(ctx, "logOn", pb2_log_on(), res);
+    mk_bool(ctx, "hasFlvDemux", pb2_session_has_flvdemux(), res);
     mk_int(ctx, "rssKb", (long long)pb2_rss_kb(), res);
+    mk_str(ctx, "boardModel", board, res);
+    mk_str(ctx, "osBuild", osBuild, res);
+    mk_str(ctx, "hardwareModel", hwModel, res);
     return res;
 }
 
@@ -1053,6 +1252,36 @@ static JSValue js_dm_clear(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return mk_ok(ctx);
 }
 
+/* btStatus() —— 检测当前是否连接 A2DP 蓝牙耳机，返回 { ok:true, connected, pcm, mac }。 */
+static JSValue js_bt_status(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char pcm[128];
+    char mac[32];
+    int ok;
+    JSValue res;
+    (void)this_val; (void)argc; (void)argv;
+
+    pcm[0] = '\0';
+    mac[0] = '\0';
+    ok = (pb2_bt_pcm_detect(pcm, (int)sizeof(pcm)) == 0 && pcm[0] != '\0');
+    if (ok) {
+        const char *dev = strstr(pcm, "DEV=");
+        if (dev) {
+            const char *s = dev + 4;
+            int n = 0;
+            while (s[n] && s[n] != ',' && s[n] != ' ' && n < (int)sizeof(mac) - 1) {
+                mac[n] = s[n];
+                n++;
+            }
+            mac[n] = '\0';
+        }
+    }
+    res = mk_ok(ctx);
+    mk_bool(ctx, "connected", ok && mac[0] != '\0', res);
+    mk_str(ctx, "pcm", pcm, res);
+    mk_str(ctx, "mac", mac, res);
+    return res;
+}
+
 #define PB2_EXPORTS(X) \
     X("open", js_open, 15) \
     X("pause", js_pause, 0) \
@@ -1061,6 +1290,10 @@ static JSValue js_dm_clear(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     X("status", js_status, 0) \
     X("stop", js_stop, 0) \
     X("setRect", js_set_rect, 4) \
+    X("setZoom", js_set_zoom, 4) \
+    X("setZoomView", js_set_zoom_view, 4) \
+    X("zoomStat", js_zoom_stat, 0) \
+    X("setRate", js_set_rate, 1) \
     X("recover", js_recover, 0) \
     X("installAmr", js_install_amr, 1) \
     X("release", js_release, 0) \
@@ -1071,7 +1304,8 @@ static JSValue js_dm_clear(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     X("dmFeed", js_dm_feed, 1) \
     X("dmMode", js_dm_mode, 2) \
     X("dmClear", js_dm_clear, 0) \
-    X("listFiles", js_list_files, 1)
+    X("listFiles", js_list_files, 1) \
+    X("btStatus", js_bt_status, 0)
 
 static int player2_module_init(JSContext *ctx, JSModuleDef *m) {
     JSValue def = JS_NewObject(ctx);

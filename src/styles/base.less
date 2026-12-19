@@ -226,6 +226,32 @@
   font-weight: 600;
 }
 
+.kz-card-cache-row {
+  margin-top: 0.7519vh;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  height: 2.1875vw;
+  overflow: hidden;
+}
+
+.kz-card-del-btn {
+  padding-left: 0.625vw;
+  padding-right: 0.625vw;
+  height: 2.0833vw;
+  border-radius: 0.625vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  justify-content: center;
+  align-items: center;
+}
+
+.kz-card-del-t {
+  font-size: 0.9375vw;
+  line-height: 1.3542vw;
+  font-weight: 600;
+}
+
 .kz-state-row {
   padding-left: 1.25vw;
   padding-right: 1.25vw;
@@ -399,6 +425,79 @@
   padding-top: 1.5038vh;
   padding-bottom: 3.7594vh;
   flex-direction: column;
+}
+
+.kz-table-grid {
+  flex-direction: row;
+  flex-wrap: wrap;
+  padding-left: 0.8333vw;
+  padding-top: 1.5038vh;
+  padding-bottom: 3.7594vh;
+}
+
+.kz-table-cell {
+  margin-right: 0.8333vw;
+  margin-bottom: 2.2556vh;
+  padding-left: 1.1458vw;
+  padding-right: 1.1458vw;
+  padding-top: 2.2556vh;
+  padding-bottom: 2.2556vh;
+  border-radius: 1.25vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.kz-table-cell:active {
+  opacity: 0.78;
+}
+
+.kz-table-cell-top {
+  flex-direction: column;
+}
+
+.kz-table-title {
+  font-size: 1.3542vw;
+  line-height: 1.875vw;
+  font-weight: 600;
+  lines: 1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.kz-table-sub {
+  margin-top: 0.7519vh;
+  font-size: 1.0417vw;
+  line-height: 1.4583vw;
+  lines: 2;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.kz-table-actions {
+  margin-top: 1.8797vh;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.kz-table-btn {
+  padding-left: 1.0417vw;
+  padding-right: 1.0417vw;
+  height: 9.0226vh;
+  border-radius: 1.0417vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  justify-content: center;
+  align-items: center;
+  margin-left: 0.625vw;
+}
+
+.kz-table-btn-t {
+  font-size: 1.1458vw;
+  line-height: 1.5625vw;
+  font-weight: 600;
 }
 
 .kz-row-card {
@@ -772,6 +871,26 @@
 .kz-modal-list {
   margin-top: 2.2556vh;
   height: 38vh;
+  flex-direction: column;
+}
+
+.kz-modal-grid {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.kz-modal-cell {
+  width: 19vw;
+  margin-right: 1vw;
+  margin-bottom: 1.5038vh;
+  padding-left: 1vw;
+  padding-right: 1vw;
+  padding-top: 1.5038vh;
+  padding-bottom: 1.5038vh;
+  border-radius: 0.8333vw;
+  border-width: 1px; /* px-keep: hairline */
+  border-style: solid;
+  border-color: rgba(255, 255, 255, 0.10);
   flex-direction: column;
 }
 

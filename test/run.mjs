@@ -21,7 +21,8 @@ import {
   mergeSearchHits,
   buildMaccmsPlayerScriptUrl,
   computeStreamQualityScore,
-  sortSourcesByQuality
+  sortSourcesByQuality,
+  inspectMediaHeadHex
 } from '../src/services/kazumi/rules.js';
 import { executeHtmlInSandbox, polyfillAtob, polyfillBtoa, decodeEmbeddedMediaUrl } from '../src/services/kazumi/js_sandbox.js';
 import {
@@ -41,17 +42,39 @@ import {
 } from '../src/services/kazumi/data_cache.js';
 import {
   OFFLINE_CACHE_DIR, formatBytes, toFilePlayUrl,
-  parseM3u8Segments, findCachedEpisode, verifyVideoCacheItems,
-  startEpisodeOfflineDownload
+  resolveDownloadPlan,
+  parseM3u8Segments, findCachedEpisode, listCachedEpisodesForAnime,
+  verifyVideoCacheItems, startEpisodeOfflineDownload
 } from '../src/services/kazumi/offline_cache.js';
 import {
-  SYSTEM_VIDEO_PLAYER_APPID,
+  COVER_CACHE_DIR, coverPathForUrl, resolveCoverSrc,
+  verifyCoverCache, pruneCoverCache, getCoverCacheStats
+} from '../src/services/kazumi/cover_cache.js';
+import {
+  BUILTIN_PLAYER_PAGE,
+  isLocalPlayUrl,
+  toNativeInput,
   isSafeInput,
+  resetPlayerModuleCache,
+  openSession,
+  pause as playerPause,
+  resume as playerResume,
+  seek as playerSeek,
+  setRate as playerSetRate,
+  setVideoZoom,
   getConnectedBluetoothMac,
-  syncSystemPlayerAudioRoute,
-  launchSystemPlayer,
+  launchBuiltinPlayer,
+  SYSTEM_VIDEO_PLAYER_APPID,
   playWithSystemPlayer
 } from '../src/services/player.js';
+import {
+  SEEK_BAR_MAX,
+  seekRatioFromValue,
+  snapVideoScale,
+  clampVideoPan,
+  pinchScaleFromPoints,
+  pinchPanFromPoints
+} from '../src/services/play_chrome.js';
 
 // 1. BiliNext 风格磨砂玻璃 + 圆角主题系统
 assert.ok(THEME_COLORS.length >= 6);
@@ -68,59 +91,81 @@ assert.equal(thDark.frostId, 'light');
 assert.equal(thLight.isLight, true);
 assert.equal(thLight.frostId, 'deep');
 
-// 2. 移除内置播放器 -> 纯系统播放器调用（参照 BiliNext）
-assert.equal(SYSTEM_VIDEO_PLAYER_APPID, '8001661999525016');
+// 2. 内置播放器（BiliNext player2：离线 + 在线统一、蓝牙 A2DP、倍速、双指缩放与移动）
+assert.equal(BUILTIN_PLAYER_PAGE, 'player');
 assert.equal(isSafeInput('https://cdn.example.com/ep1.m3u8?token=abc'), true);
+assert.equal(isSafeInput('file:///userdisk/kazumi_cache/ep1.ts'), true);
+assert.equal(isSafeInput('/userdisk/kazumi_cache/ep1.ts'), true);
 assert.equal(isSafeInput('javascript:alert(1)'), false);
 assert.equal(isSafeInput('https://a.com/1.mp4\nrm -rf /'), false);
+assert.equal(toNativeInput('file:///userdisk/kazumi_cache/ep1.ts'), '/userdisk/kazumi_cache/ep1.ts');
 
-let audioCall = null;
-const mockVideoRef = { setAudioDeviceType(t, m) { audioCall = { t, m }; } };
-const aSpk = await syncSystemPlayerAudioRoute(mockVideoRef, { getMacFn: async () => '' });
-assert.equal(aSpk.ok, true);
-assert.equal(aSpk.type, 0);
-assert.deepEqual(audioCall, { t: 0, m: '' });
-
-const aBt = await syncSystemPlayerAudioRoute(mockVideoRef, { getMacFn: async () => 'AA:BB:CC:DD:EE:FF' });
-assert.equal(aBt.ok, true);
-assert.equal(aBt.type, 4);
-assert.deepEqual(audioCall, { t: 4, m: 'AA:BB:CC:DD:EE:FF' });
-
-// 2.1 原生 httpjson.btStatus() 蓝牙耳机 MAC 探测（参照 BiliNext）
-const macFromBtStatus = await getConnectedBluetoothMac({
-  btStatus: async () => ({
-    ok: true,
-    connected: true,
-    pcm: 'bluealsa:DEV=12:34:56:78:9A:BC,PROFILE=a2dp',
-    mac: '12:34:56:78:9A:BC'
-  })
+const calls = [];
+resetPlayerModuleCache({
+  open: (...a) => { calls.push(['open', a]); return { ok: true }; },
+  pause: () => { calls.push(['pause']); return { ok: true }; },
+  resume: () => { calls.push(['resume']); return { ok: true }; },
+  seek: (ms) => { calls.push(['seek', ms]); return { ok: true }; },
+  setRate: (r) => { calls.push(['setRate', r]); return { ok: true }; },
+  setZoom: (x, y, w, h) => { calls.push(['setZoom', x, y, w, h]); return { ok: true }; },
+  btStatus: async () => ({ ok: true, connected: true, pcm: 'bluealsa:DEV=12:34:56:78:9A:BC,PROFILE=a2dp', mac: '12:34:56:78:9A:BC' })
 });
+const macFromBtStatus = await getConnectedBluetoothMac();
 assert.equal(macFromBtStatus, '12:34:56:78:9A:BC');
-const macDisconnected = await getConnectedBluetoothMac({
-  btStatus: async () => ({ ok: true, connected: false, pcm: '', mac: '' })
+const openRes = await openSession({
+  input: 'file:///userdisk/kazumi_cache/ep1.ts',
+  rect: { x: 0, y: 0, width: 220, height: 390 },
+  audioDevice: 'bluealsa:DEV=12:34:56:78:9A:BC,PROFILE=a2dp'
 });
-assert.equal(macDisconnected, '');
+assert.equal(openRes.ok, true);
+assert.equal(calls[0][0], 'open');
+assert.equal(calls[0][1][0], '/userdisk/kazumi_cache/ep1.ts');
+await playerPause();
+await playerResume();
+await playerSeek(45000);
+await playerSetRate(1.5);
+await setVideoZoom(10, 20, 300, 500);
+assert.deepEqual(calls.slice(1), [
+  ['pause'],
+  ['resume'],
+  ['seek', 45000],
+  ['setRate', 1.5],
+  ['setZoom', 10, 20, 300, 500]
+]);
+resetPlayerModuleCache(null);
+
+// 在线播放：同步蓝牙 A2DP 路由 + 拉起系统播放器（8001661999525016）
+let sysTarget = '';
+let sysOpts = null;
+let audioRouteCalls = [];
+const sysPlayRes = await playWithSystemPlayer('https://cdn.test/video.m3u8', '葬送的芙莉莲 · 第1集', {
+  videoRef: { setAudioDeviceType: (t, m) => audioRouteCalls.push([t, m]) },
+  getMacFn: async () => '12:34:56:78:9A:BC',
+  navFn: (target, opts) => { sysTarget = target; sysOpts = opts; }
+});
+assert.equal(sysPlayRes.ok, true);
+assert.equal(sysTarget, 'falcon://' + SYSTEM_VIDEO_PLAYER_APPID + '/index');
+assert.equal(sysOpts.url, 'https://cdn.test/video.m3u8');
+assert.deepEqual(audioRouteCalls, [[4, '12:34:56:78:9A:BC']]);
 
 let navTarget = '';
 let navOpts = null;
-const playRes = await playWithSystemPlayer('https://cdn.test/video.m3u8', '葬送的芙莉莲 · 第1集', {
-  videoRef: mockVideoRef,
-  getMacFn: async () => '11:22:33:44:55:66',
-  navFn: (target, opts) => { navTarget = target; navOpts = opts; }
-});
-assert.equal(playRes.ok, true);
-assert.equal(navTarget, 'falcon://8001661999525016/index');
-assert.equal(navOpts.url, 'https://cdn.test/video.m3u8');
-assert.equal(navOpts.title, '葬送的芙莉莲 · 第1集');
-assert.equal(playRes.audio.type, 4);
+const offlineLaunch = launchBuiltinPlayer('file:///userdisk/kazumi_cache/ep1.mp4', '葬送的芙莉莲 · 第1集', {
+  durationMs: 1420000
+}, (target, opts) => { navTarget = target; navOpts = opts; });
+assert.equal(offlineLaunch.ok, true);
+assert.equal(offlineLaunch.builtin, true);
+assert.equal(offlineLaunch.offline, true);
+assert.equal(navTarget, 'player');
+assert.equal(navOpts.url, 'file:///userdisk/kazumi_cache/ep1.mp4');
 
-// 确认内置播放器 .so 已清除，多机型 libjsapi_httpjson.so 完整存在
+// 确认内置播放器 libjsapi_player*.so 与 libjsapi_httpjson.so 多机型目录完整存在
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
-assert.equal(fs.existsSync(path.join(repoRoot, 'libs/libjsapi_player.so')), false);
-assert.equal(fs.existsSync(path.join(repoRoot, 'libs/libjsapi_player2.so')), false);
 for (const sub of ['', 'arm64', 'arm64-y01', 'arm64-y01_1', 'arm64-y02', 'arm64-y02_1']) {
-  const p = sub ? path.join(repoRoot, 'libs', sub, 'libjsapi_httpjson.so') : path.join(repoRoot, 'libs/libjsapi_httpjson.so');
-  assert.equal(fs.existsSync(p), true, 'missing ' + p);
+  for (const so of ['libjsapi_httpjson.so', 'libjsapi_player.so', 'libjsapi_player2.so']) {
+    const p = sub ? path.join(repoRoot, 'libs', sub, so) : path.join(repoRoot, 'libs', so);
+    assert.equal(fs.existsSync(p), true, 'missing ' + p);
+  }
 }
 
 // 3. Bangumi
@@ -399,5 +444,101 @@ const dlStart = await startEpisodeOfflineDownload({
 assert.equal(dlStart.ok, true);
 assert.equal(dlStart.jobId, 7);
 assert.ok(dlDest.startsWith(OFFLINE_CACHE_DIR + '/') && dlDest.endsWith('.mp4'));
+const singlePlan = await resolveDownloadPlan('https://cdn.test/ep1.mp4?token=1', {});
+assert.equal(singlePlan.ok, true);
+assert.equal(singlePlan.ext, '.mp4');
+
+// 15. 媒体分片头检测（识别 PNG/JPG/HTML 伪装流，放行标准 TS/MP4）
+assert.deepEqual(inspectMediaHeadHex('89504e470d0a1a0a0000000d49484452').valid, false);
+assert.equal(inspectMediaHeadHex('89504e470d0a1a0a0000000d49484452').kind, 'png');
+assert.equal(inspectMediaHeadHex('ffd8ffe000104a464946').kind, 'jpeg');
+assert.equal(inspectMediaHeadHex('47494638396101000100').kind, 'gif');
+assert.equal(inspectMediaHeadHex('3c21444f43545950452068746d6c3e').kind, 'text');
+const tsPacket = ('47' + '00'.repeat(187)).repeat(3);
+assert.equal(inspectMediaHeadHex(tsPacket).valid, true);
+assert.equal(inspectMediaHeadHex(tsPacket).kind, 'ts');
+assert.equal(inspectMediaHeadHex('000000186674797069736f6d').valid, true);
+assert.equal(inspectMediaHeadHex('000000186674797069736f6d').kind, 'mp4');
+
+// 16. 离线缓存 + 双指缩放移动 + 进度条换算（统一走内置 player 页）
+assert.equal(isLocalPlayUrl('file:///userdisk/kazumi_cache/ep1.ts'), true);
+assert.equal(isLocalPlayUrl('https://cdn.test/ep1.m3u8'), false);
+assert.equal(isLocalPlayUrl('file:///userdisk/../etc/passwd'), false);
+
+let offTarget = '';
+let offOpts = null;
+const offPlayRes = launchBuiltinPlayer('file:///userdisk/kazumi_cache/ep1.ts', '孤独摇滚！ · 第1集', {}, (target, opts) => {
+  offTarget = target;
+  offOpts = opts;
+});
+assert.equal(offPlayRes.ok, true);
+assert.equal(offPlayRes.offline, true);
+assert.equal(offTarget, 'player');
+assert.equal(offOpts.url, 'file:///userdisk/kazumi_cache/ep1.ts');
+assert.equal(offOpts.title, '孤独摇滚！ · 第1集');
+assert.equal(launchBuiltinPlayer('javascript:alert(1)', 'bad', {}, () => {}).ok, false);
+
+// 进度条比例 + 双指缩放移动纯函数
+assert.equal(seekRatioFromValue({ detail: { value: 250 } }, SEEK_BAR_MAX), 0.25);
+assert.equal(snapVideoScale(1.01, true), 1);
+const zScale = pinchScaleFromPoints({ x: 100, y: 100 }, { x: 300, y: 100 }, 100, 1, true);
+assert.equal(zScale, 2);
+const zPan = pinchPanFromPoints({ x: 200, y: 100 }, { x: 240, y: 120 }, { x: 0, y: 0 }, 1, 2, { x: 480, y: 110 });
+const zClamped = clampVideoPan(zPan.x, zPan.y, { full: true, scale: 2, viewportW: 960, viewportH: 220, fitW: 391, fitH: 220 });
+assert.ok(Math.abs(zClamped.x) <= 480 && Math.abs(zClamped.y) <= 110);
+
+const cachedForAnime = listCachedEpisodesForAnime([
+  { cacheId: 'c2', subjectId: 999, nameCn: '孤独摇滚！', epIdx: 2, epName: '第3集', localPath: '/userdisk/kazumi_cache/c2.ts', status: 'done' },
+  { cacheId: 'c1', subjectId: 999, nameCn: '孤独摇滚！', epIdx: 0, epName: '第1集', localPath: '/userdisk/kazumi_cache/c1.ts', status: 'done' },
+  { cacheId: 'c3', subjectId: 999, nameCn: '孤独摇滚！', epIdx: 1, epName: '第2集', localPath: '/userdisk/kazumi_cache/c3.ts', status: 'error' },
+  { cacheId: 'o1', subjectId: 888, nameCn: '其他番', epIdx: 0, epName: '第1集', localPath: '/userdisk/kazumi_cache/o1.ts', status: 'done' }
+], { id: 999, nameCn: '孤独摇滚！' });
+assert.deepEqual(cachedForAnime.map((x) => x.cacheId), ['c1', 'c2']);
+
+const appJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'src/app.json'), 'utf8'));
+assert.equal(appJson.pages.player, 'pages/player/index.js');
+const playerVuePath = path.join(repoRoot, 'src/pages/player/index.vue');
+assert.equal(fs.existsSync(playerVuePath), true);
+const playerVueText = fs.readFileSync(playerVuePath, 'utf8');
+assert.ok(playerVueText.includes('BAR_AUTO_HIDE_MS = 5000'));
+assert.ok(playerVueText.includes('sys_pause.png') && playerVueText.includes('sys_play.png') && playerVueText.includes('sys_replay.png'));
+assert.ok(playerVueText.includes('sys_back.png') && playerVueText.includes('sys_ctrl_mask.png'));
+assert.ok(playerVueText.includes('this._tapTimer'));
+assert.ok(playerVueText.includes('return this.screenH;') && playerVueText.includes('bp-title') && playerVueText.includes('bp-rate-panel'));
+assert.ok(playerVueText.indexOf("closePageByName('player')") < playerVueText.indexOf("navTo('index')"));
+
+// 17. 封面本地缓存 + 剧集列表缓存
+const covUrl = 'https://wsrv.nl/?url=lain.bgm.tv/pic/cover/m/a.jpg&w=360&output=jpg';
+const covPath = coverPathForUrl(covUrl);
+assert.ok(covPath.startsWith(COVER_CACHE_DIR + '/') && covPath.endsWith('.jpg'));
+const covStore = verifyCoverCache({
+  version: 1,
+  items: {
+    [covUrl]: { path: covPath, size: 20480, at: 1000 },
+    'https://bad.test/missing.jpg': { path: COVER_CACHE_DIR + '/missing.jpg', size: 1024, at: 900 }
+  }
+}, {
+  fileInfo: (p) => (p === covPath ? { exists: true, size: 20480 } : { exists: false, size: 0 })
+});
+assert.equal(resolveCoverSrc(covStore, covUrl), 'file://' + covPath);
+assert.equal(resolveCoverSrc(covStore, 'https://other.test/b.jpg'), 'https://other.test/b.jpg');
+assert.equal(getCoverCacheStats(covStore).count, 1);
+const prunedCov = pruneCoverCache(covStore, null, 20, [covUrl]);
+assert.equal(getCoverCacheStats(prunedCov).count, 1);
+
+const scWithRoads = pushAnimeStreamCache([], {
+  subjectId: 400602,
+  nameCn: '葬送的芙莉莲',
+  sources: [{
+    ruleName: 'AGE',
+    src: '/detail/1',
+    available: true,
+    chaptersAt: 123456,
+    roads: [{ name: '线路1', episodes: [{ name: '第01集', url: 'https://age.test/1' }] }]
+  }]
+}, []);
+assert.equal(scWithRoads.length, 1);
+assert.equal(scWithRoads[0].sources[0].chaptersAt, 123456);
+assert.equal(scWithRoads[0].sources[0].roads[0].episodes[0].name, '第01集');
 
 console.log('ALL KAZUMILITE TESTS PASSED (4 devices + frosted UI + system player + BT route + per-anime speedtest + collects + caches)');

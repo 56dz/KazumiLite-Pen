@@ -99,6 +99,8 @@ typedef struct _GError {
 #define GST_SEEK_FLAG_KEY_UNIT (1 << 2)
 #define GST_SEEK_FLAG_SEGMENT (1 << 3)
 #define GST_SEEK_FLAG_SKIP (1 << 4)
+#define GST_SEEK_TYPE_NONE 0
+#define GST_SEEK_TYPE_SET 1
 
 /* GstMessageType */
 #define GST_MESSAGE_EOS (1 << 0)
@@ -120,6 +122,7 @@ extern void gst_debug_set_threshold_from_string(const char *list, gboolean reset
 /* ---------- 元素 / 管线 ---------- */
 extern GstElement *gst_pipeline_new(const char *name);
 extern GstElement *gst_element_factory_make(const char *factoryname, const char *name);
+extern void *gst_element_factory_find(const char *name);
 extern gboolean gst_bin_add(GstBin *bin, GstElement *element);
 /* 【P0-4】把已经 add 进去的 bin 摘掉：pad-added 的早退路径必须用，
  * 否则 pipeline 仍持有一份引用，坏分支会一直挂在管线里。 */
@@ -143,6 +146,9 @@ extern gboolean gst_element_query_position(GstElement *element, GstFormat format
 extern gboolean gst_element_query_duration(GstElement *element, GstFormat format, long long *duration);
 extern gboolean gst_element_seek_simple(GstElement *element, GstFormat format,
                                         GstSeekFlags seek_flags, long long seek_pos);
+extern gboolean gst_element_seek(GstElement *element, double rate, GstFormat format,
+                                 GstSeekFlags flags, int start_type, long long start,
+                                 int stop_type, long long stop);
 
 /* ---------- Bus / Message ---------- */
 extern GstMessage *gst_bus_timed_pop_filtered(GstBus *bus, GstClockTime timeout,
@@ -160,7 +166,10 @@ extern const char *gst_message_type_get_name(GstMessageType type);
  */
 extern GstStructure *gst_message_get_structure(GstMessage *message);
 extern const char *gst_message_type_get_name(GstMessageType type);
-extern void gst_message_unref(GstMessage *message);
+extern void gst_mini_object_unref(void *mini_object);
+static inline void gst_message_unref(GstMessage *message) {
+    if (message) gst_mini_object_unref((void *)message);
+}
 
 /* ---------- Pad / Caps / Buffer ---------- */
 extern GstPad *gst_element_get_static_pad(GstElement *element, const char *name);
@@ -176,7 +185,9 @@ extern GstStructure *gst_caps_get_structure(const GstCaps *caps, unsigned int in
 extern const char *gst_structure_get_name(const GstStructure *structure);
 extern gboolean gst_structure_get_int(const GstStructure *structure, const char *fieldname, int *value);
 extern const char *gst_structure_get_string(const GstStructure *structure, const char *fieldname);
-extern void gst_caps_unref(GstCaps *caps);
+static inline void gst_caps_unref(GstCaps *caps) {
+    if (caps) gst_mini_object_unref((void *)caps);
+}
 extern void *gst_pad_probe_info_get_buffer(GstPadProbeInfo *info);
 /* 【音量统计冻结修复】GstBufferList 相关（gstreamer 1.22 实符号） */
 extern void *gst_pad_probe_info_get_buffer_list(GstPadProbeInfo *info);
@@ -200,6 +211,7 @@ extern void gst_object_unref(void *object);
 extern const char *gst_object_get_name(void *object);
 extern void gst_util_set_object_arg(void *object, const char *name, const char *value);
 extern void g_object_set(void *object, const char *first_property_name, ...);
+extern void *g_object_class_find_property(void *oclass, const char *property_name);
 extern void g_object_unref(void *object);
 extern gulong g_signal_connect_data(void *instance, const char *detailed_signal,
                                     void *c_handler, void *data,

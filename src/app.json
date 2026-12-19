@@ -1,6 +1,7 @@
 {
   "pages": {
-    "index": "pages/index/index.js"
+    "index": "pages/index/index.js",
+    "player": "pages/player/index.js"
   },
   "options": {
     "style": {

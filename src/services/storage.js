@@ -9,6 +9,7 @@ export const KEYS = {
   history: 'kazumi_history',
   animeStreamCache: 'kazumi_anime_stream_cache',
   dataCache: 'kazumi_data_cache',
+  coverCache: 'kazumi_cover_cache',
   videoCache: 'kazumi_video_cache',
   searchHistory: 'kazumi_search_history',
   update: 'kazumi_update'

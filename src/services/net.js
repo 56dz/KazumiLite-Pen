@@ -128,6 +128,8 @@ function pollNativeJob(mod, id, limit) {
         resolve({
           statusCode: Number(r.status) || 0,
           body: typeof r.body === 'string' ? r.body : '',
+          len: typeof r.len === 'number' ? r.len : 0,
+          headHex: typeof r.headHex === 'string' ? r.headHex : '',
           errorMessage: r.error ? String(r.error) : ''
         });
       } catch (e) {
@@ -220,6 +222,49 @@ export async function httpGet(url, opts) {
     }
   }
   throw lastErr || new Error('NET_FAILED');
+}
+
+function bodyToHeadHex(body) {
+  if (!body) return '';
+  if (typeof body === 'string') {
+    const n = Math.min(body.length, 512);
+    let hex = '';
+    for (let i = 0; i < n; i++) {
+      const code = body.charCodeAt(i) & 0xff;
+      hex += (code < 16 ? '0' : '') + code.toString(16);
+    }
+    return hex;
+  }
+  if (body instanceof Uint8Array || (typeof Buffer !== 'undefined' && Buffer.isBuffer(body))) {
+    const n = Math.min(body.length, 512);
+    let hex = '';
+    for (let i = 0; i < n; i++) {
+      const code = body[i] & 0xff;
+      hex += (code < 16 ? '0' : '') + code.toString(16);
+    }
+    return hex;
+  }
+  return '';
+}
+
+export async function httpProbeBytes(url, opts) {
+  const o = opts || {};
+  const limit = o.timeout || 8000;
+  const mod = await loadHttpJson();
+  if (mod && typeof mod.startProbe === 'function') {
+    const id = mod.startProbe(url, headersToLines(o.headers), limit);
+    return await pollNativeJob(mod, id, limit);
+  }
+  const r = await httpGet(url, o);
+  const b = r && r.body;
+  const len = typeof r.len === 'number' && r.len > 0 ? r.len : (b && b.length ? b.length : 0);
+  return {
+    statusCode: (r && r.statusCode) || 0,
+    len: len,
+    headHex: (r && r.headHex) || bodyToHeadHex(b),
+    body: '',
+    errorMessage: (r && r.errorMessage) || ''
+  };
 }
 
 export async function httpPost(url, body, opts) {

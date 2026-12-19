@@ -345,8 +345,37 @@ export function saveHistory(list, collects) {
   return setJson(KEYS.history, pruned);
 }
 
-// ---- 单部番剧可用流与测速缓存（保留全部追番列表 + 最近 10 部，与观看历史一致） ----
+// ---- 单部番剧可用流、测速与剧集选集缓存（保留全部追番列表 + 最近 10 部，与观看历史一致） ----
 export const RECENT_STREAM_CACHE_LIMIT = RECENT_HISTORY_LIMIT;
+export const CHAPTER_CACHE_TTL_MS = 6 * 3600 * 1000;
+
+function normalizeCachedRoads(rawRoads) {
+  if (!Array.isArray(rawRoads) || !rawRoads.length) return [];
+  const out = [];
+  for (let i = 0; i < rawRoads.length; i++) {
+    const rd = rawRoads[i];
+    if (!rd || typeof rd !== 'object') continue;
+    const rawEps = Array.isArray(rd.episodes) ? rd.episodes : [];
+    const eps = [];
+    for (let j = 0; j < rawEps.length; j++) {
+      const ep = rawEps[j];
+      if (!ep || typeof ep !== 'object') continue;
+      const u = String(ep.url || '').trim();
+      if (!u) continue;
+      eps.push({
+        name: String(ep.name || ('第' + (j + 1) + '集')),
+        url: u
+      });
+    }
+    if (eps.length) {
+      out.push({
+        name: String(rd.name || ('线路' + (out.length + 1))),
+        episodes: eps
+      });
+    }
+  }
+  return out;
+}
 
 function normalizeCachedSource(s) {
   if (!s || typeof s !== 'object') return null;
@@ -364,7 +393,9 @@ function normalizeCachedSource(s) {
     qualityScore: Math.max(0, Number(s.qualityScore) || 0),
     bestRoadIdx: Math.max(0, Number(s.bestRoadIdx) || 0),
     probeStatus: String(s.probeStatus || (s.available ? 'ok' : 'fail')),
-    probeReason: String(s.probeReason || '')
+    probeReason: String(s.probeReason || ''),
+    chaptersAt: Math.max(0, Number(s.chaptersAt) || 0),
+    roads: normalizeCachedRoads(s.roads)
   };
 }
 
