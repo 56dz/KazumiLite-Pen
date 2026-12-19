@@ -2796,6 +2796,7 @@ static void refresh_audio_route(void) {
     long long now = pb2_now_ms();
     char bt[128];
 
+    if (!g_w.pipeline_alive || !g_w.pipe) return;
     if (now - g_w.vol_check_ms < 1000) return;
     g_w.vol_check_ms = now;
 
@@ -3657,6 +3658,7 @@ static void attach_probes(void) {
 
 static void teardown_pipeline_ex(int close_src) {
     int had_pipe = (g_w.pipe != NULL);
+    g_w.mixer_pending = 0;
     /* 先通知 pad-added 停止新分支接入，再切 NULL 解除流线程阻塞 */
     atomic_store_explicit(&g_pad_closing, 1, memory_order_release);
     /*
@@ -7312,7 +7314,7 @@ static void *worker_main(void *arg) {
              * **绝不**打开扬声器。只有 touched /tmp/pb2_sound 或 PB2_MUTE=0
              * 才会真的设 SPK + 100%。
              */
-            if (g_w.mixer_pending) {
+            if (g_w.mixer_pending && g_w.pipeline_alive) {
                 int want = (g_w.mixer_pending == 1);
                 g_w.mixer_pending = 0;
                 if (pb2_mute_enabled()) {

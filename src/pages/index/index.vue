@@ -1716,6 +1716,7 @@ export default {
         if (vc.bytesTotal > 0) return base + ' · ' + Math.round((vc.bytesDone * 100) / vc.bytesTotal) + '%';
         return base + ' · 缓存中';
       }
+      if (vc.status === 'error') return base + ' · 失败';
       return base;
     },
     onTapEpisode(ei) {
@@ -1815,6 +1816,7 @@ export default {
           delete this._dlJobs[cacheId];
           nextList[idx] = Object.assign({}, cur, {
             status: 'done',
+            localPath: st.localPath || cur.localPath,
             bytesDone: st.bytesDone || cur.bytesDone || 0,
             bytesTotal: st.bytesDone || cur.bytesTotal || 0,
             segDone: st.segDone || cur.segTotal || 0,
@@ -1864,7 +1866,9 @@ export default {
 
       this.detResolvingEpIdx = epIdx;
       this.detPlayIsErr = false;
-      this.detPlayStatusText = '正在解析 ' + ep.name + ' 离线缓存地址…';
+      this.detPlayStatusText = (existing && existing.status === 'error' && existing.error)
+        ? ('上次失败（' + existing.error + '），正在重试 ' + ep.name + '…')
+        : ('正在解析 ' + ep.name + ' 离线缓存地址…');
       const started = await startEpisodeOfflineDownload({
         anime: this.detAnime,
         source: src,

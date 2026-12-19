@@ -61,6 +61,8 @@ extern const char *curl_easy_strerror(int code);
 #define CURLOPT_WRITEFUNCTION 20011
 #define CURLOPT_TIMEOUT_MS 155
 #define CURLOPT_CONNECTTIMEOUT_MS 156
+#define CURLOPT_LOW_SPEED_LIMIT 19
+#define CURLOPT_LOW_SPEED_TIME 20
 #define CURLOPT_FOLLOWLOCATION 52
 #define CURLOPT_SSLVERSION 32
 #define CURL_SSLVERSION_TLSv1_2 6L
@@ -1346,7 +1348,8 @@ static CURL_slist *build_hdr_list(const char *headersText) {
     return list;
 }
 
-static int dl_fetch_to_fp(const char *url, const char *headersText, FILE *fp, struct dl_job *j, long timeoutMs) {
+static int dl_fetch_to_fp(const char *url, const char *headersText, FILE *fp, struct dl_job *j,
+                          long timeoutMs, long long resumeOffset) {
     CURL *h = curl_easy_init();
     CURL_slist *list = NULL;
     struct dl_write_ctx wc;
@@ -1357,6 +1360,11 @@ static int dl_fetch_to_fp(const char *url, const char *headersText, FILE *fp, st
         return -1;
     }
     list = build_hdr_list(headersText);
+    if (resumeOffset > 0) {
+        char rng[96];
+        snprintf(rng, sizeof(rng), "Range: bytes=%lld-", resumeOffset);
+        list = curl_slist_append(list, rng);
+    }
     wc.fp = fp;
     wc.job = j;
     wc.base_bytes = j->bytes_done;
@@ -1368,8 +1376,10 @@ static int dl_fetch_to_fp(const char *url, const char *headersText, FILE *fp, st
     curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, dl_xfer_cb);
     curl_easy_setopt(h, CURLOPT_XFERINFODATA, j);
-    curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, timeoutMs);
+    curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, timeoutMs > 0 ? timeoutMs : 0L);
     curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1024L); /* < 1 KB/s */
+    curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, 30L);    /* sustained 30s */
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(h, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
@@ -1391,6 +1401,11 @@ static int dl_fetch_to_fp(const char *url, const char *headersText, FILE *fp, st
         snprintf(j->error, sizeof(j->error), "HTTP %ld", status);
         return -1;
     }
+    /* 若发起了 Range 断点续传但服务端忽略并返回 200，说明服务端不支持续传且重写了全文 */
+    if (resumeOffset > 0 && status == 200) {
+        snprintf(j->error, sizeof(j->error), "range ignored (HTTP 200)");
+        return -3;
+    }
     return 0;
 }
 
@@ -1403,23 +1418,55 @@ static int ends_with_ci(const char *s, const char *suf) {
     return strcasecmp(s + sl - fl, suf) == 0;
 }
 
-static int run_ffmpeg_remux(const char *src_path, const char *dst_path, int with_aac_bsf) {
-    pid_t pid = fork();
+static int run_ffmpeg_remux(const char *src_path, const char *dst_path, int mode,
+                            char *err_buf, size_t err_cap) {
+    int err_pipe[2] = { -1, -1 };
+    pid_t pid;
     int status = 0;
-    if (pid < 0) return -1;
+    char tail[256];
+    size_t tail_len = 0;
+
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (pipe(err_pipe) != 0) {
+        err_pipe[0] = -1;
+        err_pipe[1] = -1;
+    }
+    pid = fork();
+    if (pid < 0) {
+        if (err_pipe[0] >= 0) close(err_pipe[0]);
+        if (err_pipe[1] >= 0) close(err_pipe[1]);
+        return -1;
+    }
     if (pid == 0) {
         int devnull = open("/dev/null", O_RDWR);
+        if (err_pipe[0] >= 0) close(err_pipe[0]);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
             dup2(devnull, STDOUT_FILENO);
-            dup2(devnull, STDERR_FILENO);
+            if (err_pipe[1] < 0) dup2(devnull, STDERR_FILENO);
             if (devnull > 2) close(devnull);
         }
-        if (with_aac_bsf) {
+        if (err_pipe[1] >= 0) {
+            dup2(err_pipe[1], STDERR_FILENO);
+            if (err_pipe[1] > 2) close(err_pipe[1]);
+        }
+        if (mode == 0) {
             char *const argv[] = {
                 "ffmpeg", "-v", "error", "-y",
+                "-fflags", "+genpts+igndts", "-err_detect", "ignore_err",
                 "-i", (char *)src_path,
                 "-c", "copy", "-bsf:a", "aac_adtstoasc",
+                "-movflags", "+faststart",
+                "-f", "mp4", (char *)dst_path, NULL
+            };
+            execvp("/bin/ffmpeg", argv);
+            execvp("ffmpeg", argv);
+        } else if (mode == 1) {
+            char *const argv[] = {
+                "ffmpeg", "-v", "error", "-y",
+                "-fflags", "+genpts+igndts", "-err_detect", "ignore_err",
+                "-i", (char *)src_path,
+                "-c", "copy",
                 "-movflags", "+faststart",
                 "-f", "mp4", (char *)dst_path, NULL
             };
@@ -1428,15 +1475,47 @@ static int run_ffmpeg_remux(const char *src_path, const char *dst_path, int with
         } else {
             char *const argv[] = {
                 "ffmpeg", "-v", "error", "-y",
+                "-fflags", "+genpts+igndts", "-err_detect", "ignore_err",
                 "-i", (char *)src_path,
                 "-c", "copy",
-                "-movflags", "+faststart",
                 "-f", "mp4", (char *)dst_path, NULL
             };
             execvp("/bin/ffmpeg", argv);
             execvp("ffmpeg", argv);
         }
         _exit(127);
+    }
+    if (err_pipe[1] >= 0) close(err_pipe[1]);
+    if (err_pipe[0] >= 0) {
+        char buf[128];
+        ssize_t n;
+        while ((n = read(err_pipe[0], buf, sizeof(buf))) > 0) {
+            size_t k = (size_t)n;
+            if (k >= sizeof(tail) - 1) {
+                memcpy(tail, buf + k - (sizeof(tail) - 1), sizeof(tail) - 1);
+                tail_len = sizeof(tail) - 1;
+            } else {
+                if (tail_len + k > sizeof(tail) - 1) {
+                    size_t drop = tail_len + k - (sizeof(tail) - 1);
+                    memmove(tail, tail + drop, tail_len - drop);
+                    tail_len -= drop;
+                }
+                memcpy(tail + tail_len, buf, k);
+                tail_len += k;
+            }
+        }
+        close(err_pipe[0]);
+    }
+    tail[tail_len] = '\0';
+    while (tail_len > 0 && (tail[tail_len - 1] == '\n' || tail[tail_len - 1] == '\r' || tail[tail_len - 1] == ' ')) {
+        tail[--tail_len] = '\0';
+    }
+    if (err_buf && err_cap > 0 && tail_len > 0) {
+        size_t i;
+        for (i = 0; i < tail_len; i++) {
+            if (tail[i] == '\n' || tail[i] == '\r') tail[i] = ' ';
+        }
+        snprintf(err_buf, err_cap, "%s", tail);
     }
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) return -1;
@@ -1459,7 +1538,34 @@ static void *dl_thread(void *arg) {
     }
 
     if (!j->is_seg) {
-        rc = dl_fetch_to_fp(j->url, j->headers, fp, j, 300000L);
+        int attempt;
+        long long offset = 0;
+        for (attempt = 0; attempt < 3; attempt++) {
+            rc = dl_fetch_to_fp(j->url, j->headers, fp, j, 0L, offset);
+            if (rc == 0 || rc == -2) break;
+            if (rc == -3) {
+                /* 服务端忽略 Range 返回 200，重新从头覆盖下载一次 */
+                fflush(fp);
+                fclose(fp);
+                fp = fopen(j->tmp_dest, "wb");
+                if (!fp) {
+                    rc = -1;
+                    snprintf(j->error, sizeof(j->error), "reopen file failed");
+                    break;
+                }
+                pthread_mutex_lock(&g_dl_mu);
+                j->bytes_done = 0;
+                pthread_mutex_unlock(&g_dl_mu);
+                offset = 0;
+                continue;
+            }
+            if (!j->cancelled && attempt < 2) {
+                long long cur;
+                fflush(fp);
+                cur = (long long)ftello(fp);
+                if (cur > 0) offset = cur;
+            }
+        }
     } else {
         char *copy = dup_str(j->url);
         if (!copy) {
@@ -1473,11 +1579,11 @@ static void *dl_thread(void *arg) {
                 size_t l = strlen(line);
                 while (l && (line[l - 1] == '\r' || line[l - 1] == ' ')) line[--l] = '\0';
                 if (l > 0) {
-                    rc = dl_fetch_to_fp(line, j->headers, fp, j, 25000L);
+                    rc = dl_fetch_to_fp(line, j->headers, fp, j, 25000L, 0);
                     if (rc != 0) {
                         /* 重试一次当前分片 */
                         if (rc == -1 && !j->cancelled) {
-                            rc = dl_fetch_to_fp(line, j->headers, fp, j, 25000L);
+                            rc = dl_fetch_to_fp(line, j->headers, fp, j, 25000L, 0);
                         }
                         if (rc != 0) break;
                     }
@@ -1496,13 +1602,18 @@ static void *dl_thread(void *arg) {
 
     if (!j->cancelled && rc == 0 && j->is_seg && ends_with_ci(j->dest, ".mp4")) {
         char remux_tmp[540];
+        char ff_err[256];
         struct stat st;
         int remux_ok = 0;
+        int mode;
         snprintf(remux_tmp, sizeof(remux_tmp), "%s.remux.mp4", j->dest);
-        if (run_ffmpeg_remux(j->tmp_dest, remux_tmp, 1) == 0 ||
-            run_ffmpeg_remux(j->tmp_dest, remux_tmp, 0) == 0) {
-            if (stat(remux_tmp, &st) == 0 && st.st_size > 0) {
+        ff_err[0] = '\0';
+        for (mode = 0; mode < 3; mode++) {
+            unlink(remux_tmp);
+            if (run_ffmpeg_remux(j->tmp_dest, remux_tmp, mode, ff_err, sizeof(ff_err)) == 0 &&
+                stat(remux_tmp, &st) == 0 && st.st_size > 0) {
                 remux_ok = 1;
+                break;
             }
         }
         if (remux_ok) {
@@ -1524,10 +1635,38 @@ static void *dl_thread(void *arg) {
             return NULL;
         }
         unlink(remux_tmp);
+        /* 兜底：三轮 MP4 转封装均失败时，保留已下载完成的拼接 TS 流（内置播放器 tsdemux 可直播） */
+        if (stat(j->tmp_dest, &st) == 0 && st.st_size > 0) {
+            size_t dlen = strlen(j->dest);
+            char ts_dest[540];
+            if (dlen > 4) {
+                snprintf(ts_dest, sizeof(ts_dest), "%.*s.ts", (int)(dlen - 4), j->dest);
+            } else {
+                snprintf(ts_dest, sizeof(ts_dest), "%s.ts", j->dest);
+            }
+            if (rename(j->tmp_dest, ts_dest) == 0) {
+                char *new_dest = dup_str(ts_dest);
+                pthread_mutex_lock(&g_dl_mu);
+                if (new_dest) {
+                    free(j->dest);
+                    j->dest = new_dest;
+                }
+                j->bytes_done = (long long)st.st_size;
+                j->bytes_total = (long long)st.st_size;
+                j->error[0] = '\0';
+                j->state = DL_STATE_DONE;
+                pthread_mutex_unlock(&g_dl_mu);
+                return NULL;
+            }
+        }
         unlink(j->tmp_dest);
         pthread_mutex_lock(&g_dl_mu);
         j->state = DL_STATE_ERROR;
-        snprintf(j->error, sizeof(j->error), "mp4 remux failed");
+        if (ff_err[0]) {
+            snprintf(j->error, sizeof(j->error), "mp4 remux failed: %s", ff_err);
+        } else {
+            snprintf(j->error, sizeof(j->error), "mp4 remux failed");
+        }
         pthread_mutex_unlock(&g_dl_mu);
         return NULL;
     }
@@ -1664,6 +1803,7 @@ static JSValue js_download_status(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, res, "segTotal", JS_NewInt32(ctx, j->seg_total));
     JS_SetPropertyStr(ctx, res, "speedKBps", JS_NewInt32(ctx, (int32_t)j->speed_kbps));
     JS_SetPropertyStr(ctx, res, "error", JS_NewString(ctx, j->error));
+    JS_SetPropertyStr(ctx, res, "localPath", JS_NewString(ctx, j->dest ? j->dest : ""));
     if (j->state != DL_STATE_RUNNING) {
         *pp = j->next;
         pthread_mutex_unlock(&g_dl_mu);
